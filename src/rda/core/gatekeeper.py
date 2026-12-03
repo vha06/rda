@@ -1,0 +1,124 @@
+"""Stage Gatekeeper enforcing workflow preconditions, DAG validity, and bounded replans."""
+
+from __future__ import annotations
+
+from collections import deque
+
+from rda.core.state import RunManager
+from rda.schemas import AnalysisPlan, RawSchemaSnapshot, StageName
+
+
+class GatekeeperError(ValueError):
+    """Raised when a workflow precondition, schema reference, or DAG check fails."""
+
+
+class StageGatekeeper:
+    """Enforces sequential stage transitions and structural invariants."""
+
+    @staticmethod
+    def require_stages(run_mgr: RunManager, required: list[StageName]) -> None:
+        missing = [s for s in required if s not in run_mgr.manifest.completed_stages]
+        if missing:
+            raise GatekeeperError(
+                f"Stage gate blocked: missing required completed stage(s) {missing}. "
+                f"Completed so far: {run_mgr.manifest.completed_stages}."
+            )
+
+    @staticmethod
+    def validate_columns_exist(
+        columns: list[str],
+        raw_schema: RawSchemaSnapshot,
+        field_label: str,
+    ) -> None:
+        if not columns:
+            return
+        valid_cols = {c.name for c in raw_schema.columns}
+        unknown = [c for c in columns if c not in valid_cols]
+        if unknown:
+            raise GatekeeperError(
+                f"Unknown column(s) in {field_label}: {unknown}. "
+                f"Available columns: {sorted(valid_cols)}"
+            )
+
+    @staticmethod
+    def validate_plan_dag(plan: AnalysisPlan) -> None:
+        step_ids = [s.step_id for s in plan.steps]
+        if len(step_ids) != len(set(step_ids)):
+            raise GatekeeperError("AnalysisPlan contains duplicate step_id values.")
+
+        step_set = set(step_ids)
+        adj: dict[str, list[str]] = {sid: [] for sid in step_ids}
+        indegree: dict[str, int] = {sid: 0 for sid in step_ids}
+
+        for step in plan.steps:
+            for dep in step.depends_on:
+                if dep not in step_set:
+                    raise GatekeeperError(
+                        f"Plan step '{step.step_id}' depends on unknown step '{dep}'."
+                    )
+                if dep == step.step_id:
+                    raise GatekeeperError(
+                        f"Plan step '{step.step_id}' cannot depend on itself."
+                    )
+                adj[dep].append(step.step_id)
+                indegree[step.step_id] += 1
+
+        queue: deque[str] = deque(sid for sid, deg in indegree.items() if deg == 0)
+        visited = 0
+        while queue:
+            node = queue.popleft()
+            visited += 1
+            for nxt in adj[node]:
+                indegree[nxt] -= 1
+                if indegree[nxt] == 0:
+                    queue.append(nxt)
+
+        if visited != len(step_ids):
+            raise GatekeeperError(
+                "AnalysisPlan step dependencies contain a cycle; a valid DAG is required."
+            )
+
+    @staticmethod
+    def check_replan_allowed(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_stages(run_mgr, ["stage3_plan"])
+        if run_mgr.manifest.replan_count >= run_mgr.manifest.max_replans:
+            raise GatekeeperError(
+                f"Bounded replan limit reached ({run_mgr.manifest.replan_count}/"
+                f"{run_mgr.manifest.max_replans}). Cannot replan further."
+            )
+
+    @staticmethod
+    def require_prep_success(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_stages(run_mgr, ["stage3_plan", "stage4_prep"])
+        if not run_mgr.artifact_exists("04_prep_result.json"):
+            raise GatekeeperError("Stage 4 artifact '04_prep_result.json' is missing.")
+        prep = run_mgr.load_json("04_prep_result.json")
+        if prep.get("status") != "success":
+            raise GatekeeperError(
+                "Stage 4 preparation did not succeed; fix Stage 4 or replan before Stage 5."
+            )
+        if prep.get("plan_version") != run_mgr.manifest.plan_version:
+            raise GatekeeperError(
+                f"Stage 4 result is for plan v{prep.get('plan_version')}, but active plan is "
+                f"v{run_mgr.manifest.plan_version}. Re-run 'rda exec-prep' first."
+            )
+
+    @staticmethod
+    def require_analysis_success(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_stages(
+            run_mgr, ["stage3_plan", "stage4_prep", "stage5_execution"]
+        )
+        if not run_mgr.artifact_exists("05_execution_outputs.json"):
+            raise GatekeeperError(
+                "Stage 5 artifact '05_execution_outputs.json' is missing."
+            )
+        out = run_mgr.load_json("05_execution_outputs.json")
+        if out.get("status") != "success":
+            raise GatekeeperError(
+                "Stage 5 execution did not succeed; fix Stage 5 or replan before Stage 6."
+            )
+        if out.get("plan_version") != run_mgr.manifest.plan_version:
+            raise GatekeeperError(
+                f"Stage 5 outputs are for plan v{out.get('plan_version')}, but active plan is "
+                f"v{run_mgr.manifest.plan_version}. Re-run 'rda exec-analysis' first."
+            )

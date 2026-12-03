@@ -1,0 +1,424 @@
+"""End-to-end integration tests driving all 6 stages via Typer CLI + compare-runs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from rda.cli import app
+
+runner = CliRunner()
+CHURN_CSV = Path(__file__).resolve().parents[1] / "datasets" / "ecommerce_churn.csv"
+
+
+def _write_json(path: Path, payload: dict) -> Path:
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _run_full_pipeline(
+    tmp_path: Path,
+    runs_dir: Path,
+    run_id: str,
+    with_retry_and_replan: bool = False,
+) -> None:
+    work = tmp_path / f"scripts_{run_id}"
+    work.mkdir(parents=True, exist_ok=True)
+
+    # Stage 0
+    res0 = runner.invoke(
+        app,
+        [
+            "init-run",
+            "--dataset",
+            str(CHURN_CSV),
+            "--query",
+            "Predict customer churn without leakage",
+            "--run-id",
+            run_id,
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res0.exit_code == 0, res0.output
+
+    # Stage 1
+    spec_file = _write_json(
+        work / "task_spec.json",
+        {
+            "objective": "Predict customer churn and quantify drivers",
+            "task_type": "classification",
+            "target_column": "churned",
+            "feature_columns": [
+                "age",
+                "tenure_months",
+                "contract_type",
+                "monthly_spend",
+                "support_tickets",
+                "days_since_last_login",
+            ],
+            "group_columns": ["contract_type"],
+            "id_columns": ["customer_id"],
+            "initial_hypotheses": ["Monthly contracts exhibit higher churn."],
+            "business_constraints": ["Exclude post_churn_survey_score to prevent leakage."],
+            "completion_criteria": ["Held-out test ROC-AUC and F1 reported."],
+        },
+    )
+    res1 = runner.invoke(
+        app,
+        [
+            "submit-task-spec",
+            "--run",
+            run_id,
+            "--input",
+            str(spec_file),
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res1.exit_code == 0, res1.output
+
+    # Stage 2
+    res2a = runner.invoke(
+        app,
+        ["profile-data", "--run", run_id, "--runs-dir", str(runs_dir)],
+    )
+    assert res2a.exit_code == 0, res2a.output
+
+    prof_file = _write_json(
+        work / "profile.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "customer_id", "semantic_role": "id", "notes": "ID only"},
+                {
+                    "column": "post_churn_survey_score",
+                    "semantic_role": "potential_leakage",
+                    "notes": "Post-event target leakage",
+                },
+                {"column": "churned", "semantic_role": "target", "notes": "Binary target"},
+            ],
+            "identified_anomalies": [
+                "12 exact duplicate rows",
+                "Dirty whitespace/casing in contract_type",
+            ],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready after dedup, string normalization, leakage drop, and split.",
+        },
+    )
+    res2b = runner.invoke(
+        app,
+        [
+            "submit-profile",
+            "--run",
+            run_id,
+            "--input",
+            str(prof_file),
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res2b.exit_code == 0, res2b.output
+
+    # Stage 3 v1
+    plan_v1 = _write_json(
+        work / "plan_v1.json",
+        {
+            "strategy_summary": "Clean, split stratified 80/20, impute on train, train LogisticRegression.",
+            "steps": [
+                {
+                    "step_id": "prep_split",
+                    "stage_target": "stage4_prep",
+                    "description": "Clean and split",
+                    "method": "dedup_and_stratified_split",
+                    "parameters": {"test_size": 0.2, "random_state": 42},
+                    "depends_on": [],
+                },
+                {
+                    "step_id": "fit_logreg",
+                    "stage_target": "stage5_execution",
+                    "description": "Train logistic regression",
+                    "method": "LogisticRegression",
+                    "parameters": {"random_state": 42},
+                    "depends_on": ["prep_split"],
+                },
+            ],
+            "preprocessing_decisions": {"drop_columns": ["customer_id", "post_churn_survey_score"]},
+            "selected_methods": ["StratifiedSplit", "LogisticRegression"],
+            "evaluation_metrics": ["roc_auc", "f1_score"],
+            "assumptions_to_check": [
+                {
+                    "assumption": "No target leakage",
+                    "check_method": "Exclude post-event columns",
+                    "fallback_strategy": "Drop leakage features",
+                }
+            ],
+            "split_strategy": "80/20 stratified split before train-only imputation",
+        },
+    )
+    res3 = runner.invoke(
+        app,
+        ["submit-plan", "--run", run_id, "--input", str(plan_v1), "--runs-dir", str(runs_dir)],
+    )
+    assert res3.exit_code == 0, res3.output
+
+    # Verify Stage 5 is blocked before Stage 4 succeeds
+    dummy_analysis = work / "dummy_analysis.py"
+    dummy_analysis.write_text("print('should be blocked')", encoding="utf-8")
+    blocked_res = runner.invoke(
+        app,
+        ["exec-analysis", "--run", run_id, "--script", str(dummy_analysis), "--runs-dir", str(runs_dir)],
+    )
+    assert blocked_res.exit_code != 0
+
+    if with_retry_and_replan:
+        # Intentional broken Stage 4 script (local code retry)
+        bad_prep = work / "bad_prep.py"
+        bad_prep.write_text("raise ValueError('intentional syntax/runtime test bug')", encoding="utf-8")
+        bad_res = runner.invoke(
+            app,
+            ["exec-prep", "--run", run_id, "--script", str(bad_prep), "--runs-dir", str(runs_dir)],
+        )
+        assert bad_res.exit_code != 0
+
+    prep_script = work / "prep.py"
+    prep_script.write_text(
+        "\n".join(
+            [
+                "import pandas as pd",
+                "from sklearn.model_selection import train_test_split",
+                "from rda.runtime import load_raw_dataframe, save_train_test",
+                "",
+                "df = load_raw_dataframe().drop_duplicates().copy()",
+                "df['contract_type'] = df['contract_type'].astype(str).str.strip().str.lower()",
+                "df = df.drop(columns=['customer_id', 'post_churn_survey_score'])",
+                "train_df, test_df = train_test_split(df, test_size=0.2, random_state=42, stratify=df['churned'])",
+                "for col in ['age', 'days_since_last_login']:",
+                "    med = train_df[col].median()",
+                "    train_df[col] = train_df[col].fillna(med)",
+                "    test_df[col] = test_df[col].fillna(med)",
+                "save_train_test(train_df, test_df, split_meta={'test_size': 0.2, 'random_state': 42})",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    res4 = runner.invoke(
+        app,
+        ["exec-prep", "--run", run_id, "--script", str(prep_script), "--runs-dir", str(runs_dir)],
+    )
+    assert res4.exit_code == 0, res4.output
+
+    if with_retry_and_replan:
+        # Bounded replan from Stage 4 -> Stage 3 v2
+        trig_file = _write_json(
+            work / "trigger.json",
+            {
+                "source_stage": "stage4_prep",
+                "reason_category": "methodological_issue",
+                "evidence_summary": "Need explicit one-hot encoding + class_weight balanced for skewed churn target.",
+            },
+        )
+        plan_v2 = _write_json(
+            work / "plan_v2.json",
+            {
+                "strategy_summary": "Add balanced class weight to LogisticRegression on cleaned split.",
+                "steps": [
+                    {
+                        "step_id": "prep_split",
+                        "stage_target": "stage4_prep",
+                        "description": "Clean and split",
+                        "method": "dedup_and_stratified_split",
+                        "parameters": {"test_size": 0.2, "random_state": 42},
+                        "depends_on": [],
+                    },
+                    {
+                        "step_id": "fit_logreg_balanced",
+                        "stage_target": "stage5_execution",
+                        "description": "Train balanced logistic regression",
+                        "method": "LogisticRegression",
+                        "parameters": {"random_state": 42, "class_weight": "balanced"},
+                        "depends_on": ["prep_split"],
+                    },
+                ],
+                "preprocessing_decisions": {"drop_columns": ["customer_id", "post_churn_survey_score"]},
+                "selected_methods": ["StratifiedSplit", "LogisticRegression"],
+                "evaluation_metrics": ["roc_auc", "f1_score"],
+                "assumptions_to_check": [],
+                "split_strategy": "80/20 stratified split before train-only imputation",
+            },
+        )
+        res_replan = runner.invoke(
+            app,
+            [
+                "replan",
+                "--run",
+                run_id,
+                "--trigger",
+                str(trig_file),
+                "--input",
+                str(plan_v2),
+                "--runs-dir",
+                str(runs_dir),
+            ],
+        )
+        assert res_replan.exit_code == 0, res_replan.output
+
+        # Re-execute Stage 4 after replan (required by Gatekeeper)
+        res4_v2 = runner.invoke(
+            app,
+            ["exec-prep", "--run", run_id, "--script", str(prep_script), "--runs-dir", str(runs_dir)],
+        )
+        assert res4_v2.exit_code == 0, res4_v2.output
+
+    # Stage 5
+    analysis_script = work / "analysis.py"
+    analysis_script.write_text(
+        "\n".join(
+            [
+                "import pandas as pd",
+                "from sklearn.linear_model import LogisticRegression",
+                "from sklearn.metrics import f1_score, roc_auc_score",
+                "from rda.runtime import load_prepared_data, record_metric, record_table",
+                "",
+                "splits = load_prepared_data()",
+                "train_df = pd.get_dummies(splits['train'], columns=['contract_type'], drop_first=True)",
+                "test_df = pd.get_dummies(splits['test'], columns=['contract_type'], drop_first=True)",
+                "test_df = test_df.reindex(columns=train_df.columns, fill_value=0)",
+                "X_train = train_df.drop(columns=['churned'])",
+                "y_train = train_df['churned']",
+                "X_test = test_df.drop(columns=['churned'])",
+                "y_test = test_df['churned']",
+                "clf = LogisticRegression(max_iter=1000, random_state=42)",
+                "clf.fit(X_train, y_train)",
+                "probs = clf.predict_proba(X_test)[:, 1]",
+                "preds = clf.predict(X_test)",
+                "auc = round(float(roc_auc_score(y_test, probs)), 4)",
+                "f1 = round(float(f1_score(y_test, preds)), 4)",
+                "record_metric('test_roc_auc', auc, step_id='fit_logreg')",
+                "record_metric('test_f1', f1, step_id='fit_logreg')",
+                "record_table('eval_summary', pd.DataFrame([{'roc_auc': auc, 'f1': f1}]))",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    res5 = runner.invoke(
+        app,
+        ["exec-analysis", "--run", run_id, "--script", str(analysis_script), "--runs-dir", str(runs_dir)],
+    )
+    assert res5.exit_code == 0, res5.output
+
+    ledger = json.loads((runs_dir / run_id / "workspace" / "metrics_ledger.json").read_text(encoding="utf-8"))
+    auc_val = ledger["metrics"]["test_roc_auc"]["value"]
+    f1_val = ledger["metrics"]["test_f1"]["value"]
+
+    # Stage 6
+    report_file = _write_json(
+        work / "report.json",
+        {
+            "title": "Customer Churn Prediction Pilot Report",
+            "executive_summary": "Evaluated leakage-free churn classification on cleaned stratified split.",
+            "methodology_summary": "Deduplicated rows, normalized contract_type, dropped leakage column, split 80/20, trained LogisticRegression.",
+            "claims": [
+                {
+                    "claim_id": "C1",
+                    "statement": f"LogisticRegression achieved ROC-AUC {auc_val} and F1 {f1_val} on test split.",
+                    "evidence_keys": ["test_roc_auc", "test_f1"],
+                    "cited_values": {"test_roc_auc": auc_val, "test_f1": f1_val},
+                }
+            ],
+            "limitations": ["Single baseline classifier evaluated in pilot."],
+            "recommendations": ["Focus retention outreach on monthly contract segment."],
+        },
+    )
+    res6 = runner.invoke(
+        app,
+        ["submit-report", "--run", run_id, "--input", str(report_file), "--runs-dir", str(runs_dir)],
+    )
+    assert res6.exit_code == 0, res6.output
+
+
+def test_full_end_to_end_with_retry_replan_and_compare_runs(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    _run_full_pipeline(tmp_path, runs_dir, "run_a", with_retry_and_replan=True)
+    _run_full_pipeline(tmp_path, runs_dir, "run_b", with_retry_and_replan=False)
+
+    manifest_a = json.loads((runs_dir / "run_a" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_a["status"] == "completed"
+    assert manifest_a["plan_version"] == 2
+    assert manifest_a["replan_count"] == 1
+    assert manifest_a["prep_attempts"] == 3  # 1 failed + 1 v1 success + 1 v2 success
+    assert (runs_dir / "run_a" / "06_final_report.md").exists()
+
+    report_a = json.loads((runs_dir / "run_a" / "06_final_report.json").read_text(encoding="utf-8"))
+    assert report_a["evidence_audit"]["evidence_coverage_rate"] == 1.0
+    assert report_a["evidence_audit"]["missing_evidence_keys"] == []
+
+    comp_out = tmp_path / "comparison.md"
+    res_cmp = runner.invoke(
+        app,
+        [
+            "compare-runs",
+            "run_a",
+            "run_b",
+            "--runs-dir",
+            str(runs_dir),
+            "--output",
+            str(comp_out),
+            "--json-out",
+        ],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    cmp_json = json.loads(res_cmp.output)
+    assert cmp_json["stage1_task"]["task_type_agreement"] == 1.0
+    assert cmp_json["stage4_prep"]["output_hash_agreement"] == 1.0
+    assert cmp_json["stage5_execution"]["numeric_metric_stats"]["test_roc_auc"]["std"] == 0.0
+    assert comp_out.exists()
+
+
+def test_ad_hoc_inspect_baseline_mode(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    res0 = runner.invoke(
+        app,
+        [
+            "init-run",
+            "--dataset",
+            str(CHURN_CSV),
+            "--query",
+            "Baseline inspection test",
+            "--run-id",
+            "adhoc_run",
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res0.exit_code == 0
+
+    spec_file = _write_json(
+        tmp_path / "spec.json",
+        {
+            "objective": "Exploratory inspection",
+            "task_type": "eda",
+            "completion_criteria": ["Inspect shape and missing values"],
+        },
+    )
+    assert (
+        runner.invoke(
+            app,
+            ["submit-task-spec", "--run", "adhoc_run", "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+        ).exit_code
+        == 0
+    )
+
+    inspect_py = tmp_path / "inspect.py"
+    inspect_py.write_text(
+        "from rda.runtime import load_raw_dataframe\ndf = load_raw_dataframe()\nprint('shape:', df.shape)\n",
+        encoding="utf-8",
+    )
+    res_ins = runner.invoke(
+        app,
+        ["exec-inspect", "--run", "adhoc_run", "--script", str(inspect_py), "--runs-dir", str(runs_dir)],
+    )
+    assert res_ins.exit_code == 0, res_ins.output
+    assert "shape: (800, 9)" in res_ins.output

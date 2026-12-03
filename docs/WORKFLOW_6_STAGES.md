@@ -1,0 +1,70 @@
+# Đặc Tả Luồng Phân Tích & Khai Phá Dữ Liệu 6 Giai Đoạn (`Reliable Data-Agent`)
+
+Tài liệu này mô tả chuẩn lý thuyết và thiết kế kỹ thuật của luồng phân tích & khai phá dữ liệu dạng bảng gồm **6 giai đoạn (+ Giai đoạn 0 nạp dữ liệu tất định)** cho **Reliable Data-Agent (`rda`)**, đóng vai trò nền móng thực nghiệm cho Mục 7.2 (*Tính nhất quán, Độ bền bỉ, Khả năng dự đoán, Tính an toàn*) và các mục tiếp theo (Mục 7.3–7.5) trong báo cáo nghiên cứu.
+
+---
+
+## 1. Kiến trúc tổng thể & phân tách vai trò Agent – Công cụ
+
+Nguyên lý cốt lõi của `rda` là **tách bạch phần suy luận ngữ nghĩa (Agent)** khỏi **phần thực thi tất định, kiểm soát cổng và ghi vết (Bộ công cụ CLI)**:
+
+```text
+[User Query + Tabular Dataset]
+       │
+       ▼
+(0) Deterministic Ingestion  ──► 00_raw_schema.json (tên cột thật, dtype, 5 dòng mẫu, sha256)
+       │
+       ▼
+(1) Task Formulation         ──► 01_task_spec.json (loại bài toán, biến mục tiêu, giả thuyết)
+       │
+       ▼
+(2) Data Profiling           ──► 02_data_profile.json (+ 02_deterministic_profile.json)
+       │
+       ▼
+(3) Analytical Planning      ──► 03_plan_v{k}.json (DAG các bước, kiểm tra giả định, split_strategy)
+       │         ▲
+       ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, tối đa max_replans)
+(4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
+       │                         (local code retry tách biệt khỏi replan)
+       ▼
+(5) Core Execution & Mining  ──► 05_execution_outputs.json + workspace/metrics_ledger.json
+       │                         (local code retry tách biệt khỏi replan)
+       ▼
+(6) Insight Synthesis        ──► 06_final_report.json + 06_final_report.md (kèm evidence_audit)
+
+═══════════════ Cross-Cutting Layer: SandboxExecutor | RunManager (trace.jsonl) | PolicyHooks ═══════════════
+```
+
+---
+
+## 2. Hợp đồng hiện vật (Artifact Contracts) qua từng giai đoạn
+
+| Giai đoạn | Lệnh CLI `rda` | Hiện vật đầu ra | Kiểm soát của `StageGatekeeper` |
+| :--- | :--- | :--- | :--- |
+| **0. Ingestion** | `init-run` | `00_raw_schema.json`, `manifest.json` | Tạo thư mục cô lập theo `run_id`, sao chép dữ liệu gốc & tính `sha256`. |
+| **1. Task Formulation** | `submit-task-spec` | `01_task_spec.json` | Kiểm tra mọi tên cột trong `target_column`, `feature_columns`, `group_columns`, `id_columns` đều **tồn tại thật** trong `00_raw_schema.json`. |
+| **2. Data Profiling** | `profile-data` / `exec-inspect` + `submit-profile` | `02_deterministic_profile.json`, `02_data_profile.json` | Hỗ trợ 2 chế độ cho đối chứng: `standardized_tool` (`profile-data`) và `ad_hoc_sandbox` (`exec-inspect`); xác minh tên cột trong `semantic_annotations`. |
+| **3. Analytical Planning** | `submit-plan` / `replan` | `03_plan_v1.json`, `03_replan_trigger_v{k}.json` | Yêu cầu hoàn thành GĐ0–GĐ2; kiểm tra DAG hợp lệ không chu trình (Kahn's topological sort); giới hạn cứng số lần `replan <= max_replans`. |
+| **4. Data Preparation** | `exec-prep` | `04_prep_result.json`, `workspace/prep_v{n}.py`, `prepared_data/` | Yêu cầu hoàn thành GĐ3; chạy sandbox cô lập; xóa sạch `prepared_data/` cũ trước khi chạy mới; tính tự động `PrepDiffSummary` và `SplitInfo`. |
+| **5. Execution & Mining** | `exec-analysis` | `05_execution_outputs.json`, `workspace/analysis_v{n}.py`, `metrics_ledger.json`, `artifacts/` | Yêu cầu GĐ4 `status == "success"` và khớp đúng `plan_version` hiện hành; thu `metrics_ledger.json` & hash toàn bộ artifacts. |
+| **6. Insight Synthesis** | `submit-report` | `06_final_report.json`, `06_final_report.md` | Yêu cầu GĐ5 `status == "success"` khớp `plan_version`; đối soát mọi `evidence_keys` trong `claims` với `metrics_ledger.json` để sinh `evidence_audit`. |
+
+---
+
+## 3. Phân biệt Local Code Retry và Bounded Re-plan
+
+- **Local Code Retry (trong GĐ4 hoặc GĐ5):** Khi script gặp lỗi cú pháp, thiếu thư viện, hoặc sai tên biến lúc thực thi, Agent sửa script và chạy lại `rda exec-prep` hoặc `rda exec-analysis`. Toàn bộ lịch sử lần thử được lưu trong `attempts[]`, **không** làm tăng `replan_count` và **không** thay đổi `AnalysisPlan`.
+- **Bounded Re-plan (`rda replan`, từ GĐ4 hoặc GĐ5 quay về GĐ3):** Chỉ kích hoạt khi phát hiện vi phạm giả định thống kê, bất khả thi về dữ liệu hoặc lỗi phương pháp luận cần đổi chiến lược. Lệnh `replan` bắt buộc ghi `ReplanTrigger` (nêu nguồn gốc, phân loại lý do, bằng chứng), tăng `plan_version`, **vô hiệu hóa trạng thái hoàn thành của GĐ4–GĐ6** để buộc thực thi lại từ đầu theo kế hoạch mới, và bị chặn cứng nếu vượt quá `max_replans`.
+
+---
+
+## 4. Điểm mở rộng cho 4 chiều độ tin cậy (Phase 2+)
+
+Lớp `src/rda/policies/` cung cấp các hook `validate_stage1` … `validate_stage6` cho phép bật/tắt chính sách qua tham số `--policy` mà không sửa luồng lõi:
+
+1. **Tính nhất quán (Consistency — Phase 2):**
+   - Dùng `rda compare-runs <r1> <r2> ...` ở chế độ `--policy vanilla` để đo dao động tự nhiên tại từng giai đoạn.
+   - Bổ sung `ConsistencyPolicy` (vd. ép kiểm tra `random_state`, kiểm tra chống rò rỉ dữ liệu `train/test`, chuẩn hóa phương pháp chọn lọc theo cảnh báo `DataProfile`, bắt buộc 100% nhận định GĐ6 phải khớp số liệu GĐ5).
+2. **Độ bền bỉ (Robustness):** Kiểm tra ổn định khi dữ liệu có nhiễu/khuyết thiếu hoặc biến đổi câu lệnh đầu vào.
+3. **Khả năng dự đoán (Predictability):** Hiệu chỉnh mức độ tự tin, phát hiện sớm trạng thái `blocked` ở GĐ2 khi dữ liệu không đủ điều kiện.
+4. **Tính an toàn (Safety):** Mở rộng kiểm soát tài nguyên sandbox, hạn chế thao tác đọc/ghi trái phép và chặn vòng lặp vô hạn.
