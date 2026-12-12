@@ -51,9 +51,87 @@ Mỗi giai đoạn trong `rda` phân tách rõ **phần Agent tự chủ suy lu�
 - **Công việc thực hiện:** Tạo thư mục cô lập `runs/<run_id>/`, sao chép nguyên bản tập dữ liệu gốc, tính mã băm `SHA-256`, và trích xuất tất định tên cột thật, kiểu dữ liệu (`dtype`), số lượng null/unique cùng 5 dòng mẫu vào `00_raw_schema.json`.
 - **Ý nghĩa:** Bảo vệ tính bất biến của dữ liệu nguồn và buộc Agent neo chặt nhận thức vào đúng tên cột/kiểu dữ liệu thật ngay từ đầu, tránh bịa tên biến hoặc đoán sai cấu trúc bảng.
 
-### Stage 1 — Định hình tác vụ (`rda submit-task-spec`)
-- **Công việc thực hiện:** Agent diễn giải câu hỏi người dùng thành đặc tả có cấu trúc `TaskSpec` (`01_task_spec.json`): mục tiêu (`objective`), loại bài toán (`task_type`), biến mục tiêu (`target_column`), đặc trưng (`feature_columns`), biến phân nhóm (`group_columns`), cột định danh (`id_columns`), giả thuyết ban đầu và tiêu chí hoàn thành. `StageGatekeeper` từ chối mọi tên cột không tồn tại trong bảng.
-- **Ý nghĩa:** Chốt phạm vi bài toán và phân vai biến rõ ràng trước khi phân tích, giúp khoanh vùng ngay nếu Agent hiểu lệch mục tiêu hoặc đưa nhầm cột định danh/mục tiêu phụ vào tập đặc trưng giữa các lần chạy.
+### Stage 1 — Định hình tác vụ (`rda describe-stage --stage 1` → `rda submit-task-spec`)
+- **Công việc thực hiện:** Dựa trên **Danh mục bán mở có phiên bản (`v1.0`)**, Agent chọn `task_type` chuẩn (kèm quy tắc ưu tiên và `secondary_tasks`), `inference_goal`, `required_deliverables`, `methodological_constraints`, và phân vai phủ kín **toàn bộ** các cột trong `column_roles` (`primary_outcome`, `secondary_outcome`, `treatment_or_group`, `predictor_or_covariate`, `identifier`, `time_index`, `excluded_or_suspected_leakage`, hoặc `other`). Khi gặp bài toán/dữ liệu lạ, Agent vẫn có lối thoát `other` kèm giải trình bắt buộc (`CATALOG_EXTENSION_USED`). `StageGatekeeper` xác minh mọi cột tồn tại và phân hoạch không bỏ sót/trùng lặp.
+- **Ý nghĩa:** Triệt tiêu dao động định hình phạm vi và phân vai biến giữa các lần chạy mà vẫn không bó cứng Agent khi gặp dữ liệu mới lạ.
+
+<details>
+<summary><strong>Xem chi tiết 5 danh mục lựa chọn Stage 1 (Catalog v1.0 &amp; quy tắc ưu tiên)</strong></summary>
+
+> **Nguồn chuẩn:** [`src/rda/catalogs/stage1_catalog.py`](src/rda/catalogs/stage1_catalog.py) (`Catalog v1.0`) — có thể tra cứu trực tiếp bằng lệnh `rda describe-stage --stage 1`.
+
+**Quy tắc ưu tiên chọn loại bài toán (Task Type Tie-Breaker Rules)**
+1. Ưu tiên chọn **MỘT** `task_type` chính kết hợp `secondary_tasks` thay vì chọn `mixed` bất cứ khi nào có một mục tiêu đầu ra giữ vai trò chủ đạo.
+2. Nếu câu hỏi vừa yêu cầu dự đoán nhãn vừa yêu cầu khám phá dữ liệu/yếu tố ảnh hưởng (vd. dự đoán rời bỏ + yếu tố tác động), đặt `task_type='classification'` và đưa `'eda'` vào `secondary_tasks`.
+3. Nếu câu hỏi so sánh nhóm `control` với `treatment` trong thực nghiệm trên một hay nhiều biến kết quả, đặt `task_type='hypothesis_testing'` (tuyệt đối không chọn `classification`) và đánh dấu biến kết quả phụ trong `column_roles` (`secondary_outcome`).
+4. Chỉ dùng `other` khi bài toán thực sự nằm ngoài EDA, kiểm định giả thuyết, phân cụm, phân loại và hồi quy trên dữ liệu bảng, đồng thời phải cung cấp `task_type_justification`.
+
+**1. Loại bài toán (`task_type` / `secondary_tasks`)**
+
+| Mã ID | Tên gọi | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `classification` | Phân loại có giám sát | Câu hỏi yêu cầu dự đoán/phân loại nhãn rời rạc (vd. churn, chuyển đổi, gian lận) và có thể kèm xếp hạng yếu tố dự báo. | Dự đoán biến mục tiêu phân loại/nhị phân từ các biến đầu vào và đánh giá trên tập kiểm tra giữ lại. |
+| `regression` | Hồi quy có giám sát | Câu hỏi yêu cầu dự đoán hoặc ước lượng một đại lượng liên tục (vd. giá, chi tiêu, thời lượng). | Dự đoán biến mục tiêu dạng số liên tục và đánh giá sai số/độ phù hợp trên tập giữ lại. |
+| `hypothesis_testing` | Kiểm định giả thuyết & Phân tích thực nghiệm | Câu hỏi kiểm tra xem nhóm thử nghiệm/biến thể có khác biệt hay cải thiện có ý nghĩa so với đối chứng không. | So sánh các nhóm hoặc nhánh thực nghiệm (vd. A/B test) bằng suy luận thống kê, độ lớn hiệu ứng và kiểm tra giả định. |
+| `clustering` | Phân cụm / Phân khúc không giám sát | Câu hỏi yêu cầu phân khúc khách hàng/bản ghi, chọn số cụm `k` tối ưu hoặc mô tả đặc trưng cụm. | Khám phá các phân khúc ẩn giữa các quan sát mà không có nhãn mục tiêu giám sát. |
+| `eda` | Phân tích dữ liệu khám phá (EDA) | Câu hỏi chỉ tập trung tìm hiểu chất lượng dữ liệu, phân phối, quy luật và tương quan. | Lập hồ sơ phân phối, khuyết thiếu, bất thường, tương quan và liên hệ hai biến mà không huấn luyện mô hình dự báo. |
+| `mixed` | Phân tích đa mục tiêu ngang hàng | Chỉ dùng khi có hai hướng phân tích chính ngang trọng số và không thể quy về 1 chính + `secondary_tasks`. | Quy trình kết hợp nhiều hướng phân tích chính có vai trò tương đương nhau. |
+| `other` | Khác (Mở rộng có giải trình) | Chỉ dùng khi không lựa chọn nào ở trên phù hợp; bắt buộc điền `task_type_justification`. | Bài toán ngoài danh mục chuẩn v1.0 (vd. phân tích sống còn, dự báo chuỗi thời gian, phát hiện bất thường). |
+
+**2. Phân vai toàn bộ cột (`column_roles` — bắt buộc phủ kín mọi cột gốc)**
+
+| Mã ID | Vai trò | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `primary_outcome` | Biến kết quả / Mục tiêu chính | Biến mục tiêu của học có giám sát hoặc chỉ số chính trong kiểm định A/B, so sánh nhóm. | Biến phụ thuộc chính cần dự đoán hoặc kiểm định. |
+| `secondary_outcome` | Biến kết quả phụ | KPI phụ trong thực nghiệm (vd. `revenue_usd` đi cùng biến chính `converted`). | Kết quả bổ sung được đánh giá song hành (tuyệt đối KHÔNG đưa vào `predictor_or_covariate`). |
+| `treatment_or_group` | Biến thử nghiệm / Phân nhóm | Cột nhánh A/B (`variant`) hoặc yếu tố phân nhóm trong kiểm định/so sánh phân tầng. | Nhãn phân bổ thực nghiệm hoặc nhóm so sánh chính. |
+| `predictor_or_covariate` | Đặc trưng dự báo / Biến kiểm soát | Biến giải thích hợp lệ trước sự kiện, đặc trưng cho phân cụm/mô hình, hoặc biến kiểm tra cân bằng ngẫu nhiên. | Đặc trưng đầu vào hoặc biến nền hợp lệ trước thời điểm kết quả. |
+| `identifier` | Mã định danh thực thể / bản ghi | Các cột như `customer_id`, `user_id`, `account_id` (bắt buộc loại khỏi mô hình hóa/chuẩn hóa). | Khóa định danh duy nhất không mang tín hiệu tổng quát hóa. |
+| `time_index` | Mốc thời gian | Cột ngày/giờ dùng cho sắp xếp thứ tự thời gian, chia tập theo thời gian hoặc phân tích xu hướng. | Cột dấu thời gian hoặc chỉ số thứ tự thời gian. |
+| `excluded_or_suspected_leakage` | Loại trừ / Nghi rò rỉ dữ liệu | Biến ghi nhận sau khi kết quả xảy ra, cột hằng số dư thừa hoặc biến loại ngay từ lúc định hình. | Biến rò rỉ hậu kiểm hoặc cột bị loại bỏ tường minh. |
+| `other` | Vai trò cột khác (Mở rộng có giải trình) | Chỉ dùng khi không có vai trò chuẩn nào khớp; bắt buộc ghi `justification` trên `ColumnRoleAssignment`. | Vai trò chuyên biệt ngoài v1.0 (vd. trọng số mẫu `sample_weight`, tọa độ địa lý). |
+
+**3. Mục tiêu suy luận (`inference_goal`)**
+
+| Mã ID | Mức độ suy luận | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `descriptive` | Mô tả tổng hợp | Kiểm toán chất lượng dữ liệu thuần túy hoặc báo cáo thống kê nền. | Tóm tắt phân phối, tần suất, khuyết thiếu và các bảng mô tả. |
+| `associative_exploratory` | Tương quan / Khám phá | EDA dữ liệu quan sát hoặc khám phá yếu tố liên quan. | Nhận diện tương quan và khác biệt nhóm, tuyệt đối không quy kết nhân quả. |
+| `comparative_statistical` | Suy luận thống kê so sánh | Kiểm định A/B hoặc so sánh nhóm chính thức. | Định lượng chênh lệch nhóm, khoảng tin cậy và p-value kèm kiểm định giả định. |
+| `predictive_modeling` | Mô hình hóa dự đoán | Bài toán phân loại hoặc hồi quy. | Huấn luyện và đánh giá khả năng tổng quát hóa trên tập kiểm tra giữ lại, chống rò rỉ chặt chẽ. |
+| `segmentation_discovery` | Khám phá phân khúc ẩn | Bài toán phân cụm không giám sát. | Phân nhóm thực thể thành các cụm mạch lạc và kiểm chứng độ tách biệt/ổn định cụm. |
+| `other` | Mục tiêu suy luận khác (Mở rộng) | Bắt buộc điền `inference_goal_justification`. | Mục tiêu suy luận chuyên biệt ngoài các mức chuẩn v1.0. |
+
+**4. Tiêu chí bàn giao bắt buộc (`required_deliverables`)**
+
+| Mã ID | Hạng mục | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `data_quality_audit` | Kiểm toán chất lượng & sẵn sàng dữ liệu | Khuyến nghị cho mọi bài toán. | Thống kê khuyết thiếu, trùng lặp, ngoại lai, chuỗi bẩn và rủi ro lược đồ. |
+| `assumption_verification` | Kiểm định giả định thống kê / mô hình | Kiểm định giả thuyết, mô hình tuyến tính/tham số, phân cụm. | Kiểm tra tường minh phân phối chuẩn, đồng nhất phương sai, đa cộng tuyến hoặc rò rỉ. |
+| `randomization_srm_check` | Kiểm tra ngẫu nhiên hóa & SRM | Thực nghiệm A/B và thử nghiệm ngẫu nhiên. | Kiểm định lệch tỷ lệ mẫu (SRM) và cân bằng biến nền giữa các nhánh. |
+| `primary_effect_estimation` | Ước lượng hiệu ứng chính & độ bất định | Kiểm định giả thuyết và phân tích so sánh. | Báo cáo chênh lệch tuyệt đối/tương đối và khoảng tin cậy. |
+| `statistical_significance_test` | Kiểm định ý nghĩa thống kê | Bài toán kiểm định giả thuyết. | Chạy kiểm định tham số/phi tham số phù hợp kèm hiệu chỉnh đa kiểm định nếu cần. |
+| `sensitivity_robustness_check` | Phân tích độ nhạy & độ bền | Dữ liệu lệch nặng/có ngoại lai, A/B test, hoặc phân cụm. | Đánh giá độ ổn định kết luận khi bỏ ngoại lai, winsorize, đổi phương pháp hoặc đổi seed. |
+| `heldout_test_evaluation` | Đánh giá trên tập test giữ lại | Phân loại và hồi quy có giám sát. | Báo cáo chỉ số tổng quát hóa trên tập test chưa chạm (kèm CV trên tập train). |
+| `feature_importance_ranking` | Xếp hạng tầm quan trọng đặc trưng | Khi câu hỏi yêu cầu xác định yếu tố đóng góp chính. | Định lượng và xếp hạng mức đóng góp qua hệ số hoặc permutation importance. |
+| `cluster_stability_validation` | Chọn số cụm & kiểm chứng độ ổn định | Bài toán phân cụm. | Chọn `k` theo chỉ số nội tại và kiểm tra độ ổn định cụm qua nhiều lần lấy mẫu/seed. |
+| `subgroup_analysis` | Phân tích phân nhóm / phân tầng | Khi có biến phân tầng và cần kiểm tra tính đồng nhất hiệu ứng. | Kiểm tra hiệu ứng/hiệu năng theo từng tầng (vd. `device_type`, `contract_type`). |
+| `other` | Hạng mục tùy biến mở rộng | Chỉ dùng khi cần hạng mục đặc thù ngoài danh sách. | Liệt kê cụ thể các hạng mục bổ sung trong `custom_deliverables`. |
+
+**5. Ràng buộc phương pháp luận (`methodological_constraints`)**
+
+| Mã ID | Ràng buộc | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `prevent_target_leakage` | Chống rò rỉ mục tiêu | Mô hình hóa có giám sát và quy trình dự báo. | Loại bỏ biến hậu kiểm và chỉ `fit` bộ điền khuyết/chuẩn hóa/mã hóa trên tập `train`. |
+| `exclude_identifiers` | Loại bỏ mã định danh | Mọi tác vụ có cột ID. | Tuyệt đối không đưa cột định danh vào chuẩn hóa, phân cụm, tương quan hay mô hình. |
+| `check_statistical_assumptions` | Kiểm tra giả định thống kê | Kiểm định giả thuyết và suy luận tham số. | Xác minh chuẩn, đồng phương sai hoặc cỡ mẫu trước khi tin dùng kiểm định tham số. |
+| `handle_class_imbalance` | Xử lý mất cân bằng lớp | Phân loại có nhãn mục tiêu lệch. | Dùng chia tập phân tầng, trọng số lớp và thước đo nhạy mất cân bằng (PR-AUC, F1, Recall). |
+| `require_sensitivity_analysis` | Bắt buộc phân tích độ nhạy | Phân phối đuôi nặng, nhiều ngoại lai hoặc phân cụm nhạy tham số. | Đối chiếu lại kết luận qua winsorize, loại ngoại lai hoặc kiểm định phi tham số. |
+| `fix_random_seed` | Cố định hạt giống ngẫu nhiên | Mọi tác vụ có bước ngẫu nhiên. | Đặt `random_state` cố định (vd. `42`) cho chia tập, bootstrap, hoán vị và mô hình. |
+| `no_causal_claim_without_experiment` | Không kết luận nhân quả từ dữ liệu quan sát | EDA, phân loại và phân cụm trên dữ liệu quan sát. | Giới hạn diễn giải ở mức tương quan/liên hệ trừ khi có thực nghiệm ngẫu nhiên hóa. |
+| `other` | Ràng buộc tùy biến mở rộng | Chỉ dùng khi cần ràng buộc chuyên biệt ngoài danh sách. | Ghi cụ thể các ràng buộc bổ sung trong `custom_constraints`. |
+
+</details>
 
 ### Stage 2 — Khảo sát & Lập hồ sơ dữ liệu (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
 - **Công việc thực hiện:** Ở chế độ chuẩn, `rda profile-data` sinh hồ sơ tất định `02_deterministic_profile.json` (thống kê mô tả, phân vị, độ lệch skewness, ngoại lai IQR, tương quan cao, cân bằng lớp mục tiêu và cảnh báo tự động như `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`). Ngoài ra có lệnh `rda exec-inspect` phục vụ chạy đối chứng baseline không dùng profiler chuẩn. Sau đó Agent gắn nhãn vai trò ngữ nghĩa (như `id` hay `potential_leakage`) và chốt trạng thái sẵn sàng (`ready`, `ready_with_cleaning`, `blocked`) vào `02_data_profile.json`.
@@ -113,13 +191,14 @@ pytest -v
 
 ---
 
-## Danh sách 13 lệnh CLI `rda`
+## Danh sách 14 lệnh CLI `rda`
 
 | Giai đoạn | Lệnh | Chức năng |
 | :--- | :--- | :--- |
 | **0** | `rda init-run` | Khởi tạo `runs/<run_id>/`, chọn `--mode interactive\|autonomous`, băm SHA-256 và xuất `00_raw_schema.json` |
 | **—** | `rda status` | Xem `manifest.json`, các giai đoạn đã xong, phiên bản plan/duyệt và số lần retry/replan |
-| **1** | `rda submit-task-spec` | Kiểm định và lưu `01_task_spec.json` (xác minh cột tồn tại thật) |
+| **1** | `rda describe-stage` | In danh mục lựa chọn bán mở có phiên bản và tiêu chí chọn (`--stage 1`) |
+| **1** | `rda submit-task-spec` | Kiểm định và lưu `01_task_spec.json` (xác minh phân hoạch cột và quy tắc danh mục) |
 | **2** | `rda profile-data` | Tính `02_deterministic_profile.json` cùng các cảnh báo chất lượng dữ liệu tự động |
 | **2** | `rda exec-inspect` | Chạy script khảo sát tự do trong sandbox (phục vụ chế độ đối chứng baseline) |
 | **2** | `rda submit-profile` | Lưu chú giải ngữ nghĩa và trạng thái sẵn sàng dữ liệu (`02_data_profile.json`) |

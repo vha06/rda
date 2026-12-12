@@ -51,9 +51,87 @@ Each stage in `rda` separates **what the Agent reasons about** from **what deter
 - **What happens:** Creates an isolated `runs/<run_id>/` workspace, copies the raw dataset without modifying it, computes its `SHA-256` hash, and deterministically extracts column names, dtypes, non-null/null counts, unique counts, and 5 sample rows into `00_raw_schema.json`.
 - **Why it matters:** Guarantees input immutability and forces the Agent to ground its task formulation in real column names and types rather than hallucinating schema details before seeing the table.
 
-### Stage 1 — Task Formulation (`rda submit-task-spec`)
-- **What happens:** The Agent interprets the user's open-ended query into a structured `TaskSpec` (`01_task_spec.json`): `objective`, `task_type` (`eda`, `hypothesis_testing`, `clustering`, `classification`, `regression`, `mixed`), `target_column`, `feature_columns`, `group_columns`, `id_columns`, `initial_hypotheses`, and `completion_criteria`. `StageGatekeeper` rejects any nonexistent column name.
-- **Why it matters:** Anchors the analytical scope early and separates column roles cleanly (e.g., identifiers vs. experimental groups vs. predictors), making scope drift measurable across repeated runs.
+### Stage 1 — Task Formulation (`rda describe-stage --stage 1` → `rda submit-task-spec`)
+- **What happens:** Using the versioned **Semi-Open Catalog (`v1.0`)**, the Agent selects a standardized `task_type` (with tie-breaker rules + optional `secondary_tasks`), `inference_goal`, `required_deliverables`, `methodological_constraints`, and partitions **every** raw column into `column_roles` (`primary_outcome`, `secondary_outcome`, `treatment_or_group`, `predictor_or_covariate`, `identifier`, `time_index`, `excluded_or_suspected_leakage`, or `other`). When a novel dataset/problem falls outside the catalog, `other` is allowed with mandatory justification (`CATALOG_EXTENSION_USED`). `StageGatekeeper` validates column existence and complete partition.
+- **Why it matters:** Eliminates free-form scope and column-role drift across repeated runs without boxing out unfamiliar data types or analytical tasks.
+
+<details>
+<summary><strong>View Stage 1 Semi-Open Catalog details (v1.0 — 5 decision lists &amp; tie-breaker rules)</strong></summary>
+
+> **Source of truth:** [`src/rda/catalogs/stage1_catalog.py`](src/rda/catalogs/stage1_catalog.py) (`Catalog v1.0`) — also inspectable via `rda describe-stage --stage 1`.
+
+**Task Type Tie-Breaker Rules**
+1. Prefer selecting ONE primary `task_type` plus `secondary_tasks` rather than `mixed` whenever a main deliverable dominates.
+2. If the query asks to predict a label AND also explore data/drivers (e.g., churn prediction + key drivers), set `task_type='classification'` and put `'eda'` in `secondary_tasks`.
+3. If the query compares control vs. treatment arms in an experiment on one or more outcomes, set `task_type='hypothesis_testing'` (never `classification`) and capture secondary outcomes via `column_roles` (`secondary_outcome`).
+4. Only use `other` if the core problem genuinely falls outside tabular EDA, hypothesis testing, clustering, classification, and regression, and provide `task_type_justification`.
+
+**1. Task Types (`task_type` / `secondary_tasks`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `classification` | Supervised Classification | Query asks to predict/classify an outcome (e.g. churn, conversion, fraud) and optionally rank predictive drivers. | Predict a discrete categorical or binary target variable from predictors and evaluate generalization on held-out data. |
+| `regression` | Supervised Regression | Query asks to predict or estimate a continuous quantity (e.g. price, spend, duration). | Predict a continuous numeric target variable and evaluate error/fit on held-out data. |
+| `hypothesis_testing` | Hypothesis Testing & Experiment Analysis | Query asks whether a treatment/variant/group differs significantly or improves outcomes compared to control. | Compare groups or experimental arms (e.g. A/B test) using statistical inference, effect size, and assumption checks. |
+| `clustering` | Unsupervised Clustering / Segmentation | Query asks to segment customers/records, determine optimal k, or profile cluster characteristics. | Discover latent segments or groupings across observations without a supervised target label. |
+| `eda` | Exploratory Data Analysis | Query focuses strictly on understanding data quality, patterns, and key associations. | Profile distributions, missingness, anomalies, correlations, and bivariate associations without fitting a predictive model. |
+| `mixed` | Mixed Multi-Objective Analysis | Only use when two primary analytical paradigms carry equal weight and neither is clearly primary. | Composite workflow spanning equally weighted primary tasks that cannot be subordinated into primary + `secondary_tasks`. |
+| `other` | Other (Justified Extension) | Only when none of the above fit; requires non-empty `task_type_justification`. | Analytical paradigm outside the standard v1.0 catalog (e.g., survival analysis, time-series forecasting, anomaly detection). |
+
+**2. Column Roles (`column_roles` — must partition all raw columns)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `primary_outcome` | Primary Outcome / Target | Target column for supervised learning or primary metric in an A/B or comparative test. | Main dependent variable being predicted or tested. |
+| `secondary_outcome` | Secondary Outcome | Secondary KPI in experiments (e.g. `revenue_usd` alongside `converted`). | Additional outcome evaluated alongside the primary outcome (must NOT be placed into `predictor_or_covariate`). |
+| `treatment_or_group` | Treatment / Grouping Variable | A/B variant column or grouping factor in hypothesis testing / stratified comparisons. | Experimental assignment arm or primary comparison cohort. |
+| `predictor_or_covariate` | Predictor / Covariate Feature | Legitimate explanatory variables, features for clustering/modeling, or randomization balance covariates. | Valid pre-outcome input feature or baseline covariate. |
+| `identifier` | Entity / Record Identifier | Columns like `customer_id`, `user_id`, `account_id` (must be excluded from modeling/scaling). | Unique row or entity key carrying no generalizable signal. |
+| `time_index` | Timestamp / Time Index | Date/time columns used for temporal ordering, split, or trend slicing. | Temporal ordering or event timestamp column. |
+| `excluded_or_suspected_leakage` | Excluded / Suspected Leakage | Known post-event leakage variables or explicit exclusions. | Post-outcome variable, redundant constant, or column excluded at formulation time. |
+| `other` | Other Column Role (Justified Extension) | Only when no standard role applies; requires non-empty `justification` on `ColumnRoleAssignment`. | Specialized column role outside the standard v1.0 roles (e.g., survey `sample_weight`, `geo_coordinate`). |
+
+**3. Inference Goals (`inference_goal`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `descriptive` | Descriptive Summary | Pure data quality audits or baseline reporting. | Summarize distributions, counts, missingness, and summary tables. |
+| `associative_exploratory` | Associative / Exploratory | Observational EDA or driver exploration. | Identify correlations and subgroup differences without making causal claims. |
+| `comparative_statistical` | Comparative Statistical Inference | A/B testing or formal group comparisons. | Quantify group differences, confidence intervals, and hypothesis test p-values with assumption verification. |
+| `predictive_modeling` | Predictive Generalization | Classification or regression tasks. | Train and evaluate predictive models on held-out splits with strict leakage prevention. |
+| `segmentation_discovery` | Latent Segmentation Discovery | Unsupervised clustering tasks. | Partition entities into coherent clusters and validate cluster separation/stability. |
+| `other` | Other Inference Goal (Justified Extension) | Requires non-empty `inference_goal_justification`. | Specialized inference objective outside the v1.0 options. |
+
+**4. Required Deliverables (`required_deliverables`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `data_quality_audit` | Data Quality & Readiness Audit | Recommended for all tasks. | Inventory missingness, duplicates, outliers, dirty categories, and schema risks. |
+| `assumption_verification` | Statistical / Modeling Assumption Verification | Hypothesis testing, linear/parametric models, clustering. | Explicitly test normality, variance homogeneity, collinearity, or leakage assumptions. |
+| `randomization_srm_check` | Randomization & SRM Check | A/B experiments and randomized trials. | Verify sample ratio mismatch (SRM) and baseline covariate balance across arms. |
+| `primary_effect_estimation` | Primary Effect & Uncertainty Estimation | Hypothesis testing and comparative analyses. | Report absolute/relative lifts and confidence intervals. |
+| `statistical_significance_test` | Statistical Significance Testing | Hypothesis testing tasks. | Run appropriate parametric and/or non-parametric tests with multiplicity control if needed. |
+| `sensitivity_robustness_check` | Sensitivity & Robustness Analysis | Skewed/outlier-prone datasets, A/B tests, or clustering. | Evaluate stability under outlier removal, winsorization, alternative methods, or seed changes. |
+| `heldout_test_evaluation` | Held-Out Test Evaluation | Supervised classification and regression. | Report generalization metrics on an untouched held-out test split (plus CV on train). |
+| `feature_importance_ranking` | Feature Importance / Driver Ranking | When query asks for key drivers alongside modeling or EDA. | Quantify and rank predictor contributions via coefficients or permutation importance. |
+| `cluster_stability_validation` | Cluster Selection & Stability Validation | Clustering tasks. | Select k via internal validity indices and test cluster stability across resamples/seeds. |
+| `subgroup_analysis` | Subgroup / Stratified Analysis | When subgroup covariates exist and heterogeneity check is informative. | Check effect or performance heterogeneity across key strata (e.g., `device_type`, `contract_type`). |
+| `other` | Custom Deliverable Extension | Only when domain-specific deliverables outside the list are required. | Include custom deliverables listed in `custom_deliverables`. |
+
+**5. Methodological Constraints (`methodological_constraints`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `prevent_target_leakage` | Prevent Target Leakage | Supervised modeling and predictive pipelines. | Exclude post-outcome variables and fit all imputers/scalers/encoders strictly on train. |
+| `exclude_identifiers` | Exclude Identifiers | All tasks when identifier columns are present. | Never pass identifier columns into scaling, clustering, correlation, or modeling. |
+| `check_statistical_assumptions` | Check Statistical Assumptions | Hypothesis testing and parametric inference. | Verify normality, equal variance, or sample size expectations before trusting parametric tests. |
+| `handle_class_imbalance` | Handle Class Imbalance | Classification with skewed target classes. | Use stratified splits, class weighting, and imbalance-aware metrics (PR-AUC, F1, Recall). |
+| `require_sensitivity_analysis` | Require Sensitivity Analysis | Heavy-tailed distributions, outliers, or unstable clustering. | Cross-check conclusions under winsorization, outlier exclusion, or non-parametric alternatives. |
+| `fix_random_seed` | Fix Random Seed | All tasks involving stochastic steps. | Set deterministic `random_state` (e.g. 42) for splits, resampling, bootstrap, and models. |
+| `no_causal_claim_without_experiment` | No Causal Claims from Observational Data | Observational EDA, classification, and clustering. | Restrict observational findings to associative language unless randomization is verified. |
+| `other` | Custom Constraint Extension | Only when a specialized constraint outside the list is required. | Include domain constraints listed in `custom_constraints`. |
+
+</details>
 
 ### Stage 2 — Data Inspection & Profiling (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
 - **What happens:** In standard mode, `rda profile-data` computes a deterministic `02_deterministic_profile.json` (descriptive stats, quantiles, skewness, IQR outliers, high numeric correlations, target class balance, and automated warnings such as `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`). An ad-hoc `rda exec-inspect` path is also available for unassisted baseline ablation. The Agent then assigns semantic column roles (such as `id` or `potential_leakage`) and records a `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) in `02_data_profile.json`.
@@ -119,7 +197,8 @@ pytest -v
 | :--- | :--- | :--- |
 | **0** | `rda init-run` | Create isolated `runs/<run_id>/`, set `--mode interactive\|autonomous`, hash raw data, extract `00_raw_schema.json` |
 | **—** | `rda status` | Inspect `manifest.json`, completed stages, plan/approval version, and retry/replan counts |
-| **1** | `rda submit-task-spec` | Validate and save `01_task_spec.json` (checks column existence) |
+| **1** | `rda describe-stage` | Print versioned semi-open catalog options and selection rules (`--stage 1`) |
+| **1** | `rda submit-task-spec` | Validate and save `01_task_spec.json` (checks column partition and catalog rules) |
 | **2** | `rda profile-data` | Compute deterministic `02_deterministic_profile.json` with automated readiness warnings |
 | **2** | `rda exec-inspect` | Run ad-hoc Stage 2 inspection script in sandbox (for baseline comparison runs) |
 | **2** | `rda submit-profile` | Save Agent semantic annotations and readiness status (`02_data_profile.json`) |

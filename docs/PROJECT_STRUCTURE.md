@@ -35,14 +35,18 @@ reliable-agentic-systems/
 │   └── rda/
 │       ├── __init__.py                         # Khai báo package `rda` và phiên bản
 │       ├── __main__.py                         # Cho phép chạy CLI qua `python -m rda`
-│       ├── cli.py                              # Giao diện dòng lệnh Typer gồm 13 lệnh cho toàn bộ vòng đời 6 giai đoạn + approve-plan + compare-runs
+│       ├── cli.py                              # Giao diện dòng lệnh Typer gồm 14 lệnh cho toàn bộ vòng đời 6 giai đoạn + describe-stage + approve-plan + compare-runs
 │       ├── runtime.py                          # Thư viện helper để script của Agent đọc dữ liệu và ghi metrics/tables chuẩn hóa trong sandbox
+│       │
+│       ├── catalogs/                           # Danh mục lựa chọn bán mở có phiên bản (Semi-Open Extensible Catalogs)
+│       │   ├── __init__.py                     # Export các danh mục và type alias chuẩn
+│       │   └── stage1_catalog.py               # Danh mục v1.0 cho Stage 1 (TaskType, ColumnRole, InferenceGoal, Deliverables, Constraints + lối thoát `other`)
 │       │
 │       ├── schemas/                            # Hợp đồng lược đồ Pydantic v2 cho toàn bộ hiện vật trung gian & nhật ký vết
 │       │   ├── __init__.py                     # Export tập trung các model schema
 │       │   ├── trace.py                        # `RunManifest`, `TraceEvent`, `StageName` cho quản lý trạng thái và vết thực thi
 │       │   ├── stage0_schema.py                # `RawSchemaSnapshot`, `RawColumnInfo` cho Giai đoạn 0 (Nạp lược đồ thô)
-│       │   ├── stage1_task.py                  # `TaskSpec`, `TaskType` cho Giai đoạn 1 (Định hình tác vụ)
+│       │   ├── stage1_task.py                  # `TaskSpec`, `ColumnRoleAssignment` cho Giai đoạn 1 (Định hình tác vụ theo danh mục bán mở v1.0)
 │       │   ├── stage2_profile.py               # `DeterministicProfile`, `DataProfile`, `DataWarning`, `SemanticColumnNote` cho Giai đoạn 2
 │       │   ├── stage3_plan.py                  # `AnalysisPlan`, `PlanStep`, `AssumptionCheck`, `ReplanTrigger` cho Giai đoạn 3
 │       │   ├── stage4_prep.py                  # `PrepResult`, `PrepDiffSummary`, `SplitInfo`, `AttemptRecord` cho Giai đoạn 4

@@ -6,21 +6,28 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
 
 ## 1. Exact Artifact Schemas & Allowed Enums
 
-### Stage 1: `TaskSpec` (`rda submit-task-spec`)
-- **Fields:**
+### Stage 1: `TaskSpec` (`rda describe-stage --stage 1` → `rda submit-task-spec`) — Catalog `v1.0`
+- **Core Fields:**
+  - `catalog_version`: `"1.0"` (auto-populated)
   - `objective` (`str`, required)
-  - `task_type` (`"eda" | "hypothesis_testing" | "clustering" | "classification" | "regression" | "mixed"`, required)
-  - `target_column` (`str | null`, optional — must exist in `00_raw_schema.json`)
-  - `feature_columns` (`list[str]`, optional)
-  - `group_columns` (`list[str]`, optional — treatment/segment/cohort columns)
-  - `id_columns` (`list[str]`, optional — identifier columns excluded from modeling)
-  - `initial_hypotheses` (`list[str]`, optional)
-  - `business_constraints` (`list[str]`, optional)
-  - `completion_criteria` (`list[str]`, **required, `min_length=1`**)
-- **Column-Role Disambiguation Rules:**
-  - Put identifiers (`*_id`, `id`) **only** in `id_columns`, never in `feature_columns`.
-  - Put experimental arm / cohort assignment columns (e.g., `variant`) in `group_columns`, not `feature_columns`.
-  - Do **not** put secondary outcomes (e.g., `revenue_usd` when `target_column="converted"`) into `feature_columns`; document secondary outcomes in `objective` / `initial_hypotheses` / `completion_criteria`.
+  - `task_type`: `"classification" | "regression" | "hypothesis_testing" | "clustering" | "eda" | "mixed" | "other"`
+  - `task_type_justification` (`str | null` — **required** when `task_type="other"`)
+  - `secondary_tasks`: `list[TaskType]` (optional; prefer primary `task_type` + `secondary_tasks` over `mixed`)
+  - `inference_goal`: `"descriptive" | "associative_exploratory" | "comparative_statistical" | "predictive_modeling" | "segmentation_discovery" | "other"`
+  - `inference_goal_justification` (`str | null` — **required** when `inference_goal="other"`)
+  - `column_roles`: `list[{ "column": str, "role": ColumnRole, "justification": str | null }]` — **must partition every column in `00_raw_schema.json` with no duplicates**:
+    - Allowed `role`: `"primary_outcome" | "secondary_outcome" | "treatment_or_group" | "predictor_or_covariate" | "identifier" | "time_index" | "excluded_or_suspected_leakage" | "other"`
+    - `justification` is **required** when `role="other"`.
+    - `StageGatekeeper` auto-derives `target_column`, `feature_columns`, `group_columns`, `id_columns` from `column_roles` if omitted.
+  - `required_deliverables`: list of `"data_quality_audit" | "assumption_verification" | "randomization_srm_check" | "primary_effect_estimation" | "statistical_significance_test" | "sensitivity_robustness_check" | "heldout_test_evaluation" | "feature_importance_ranking" | "cluster_stability_validation" | "subgroup_analysis" | "other"`
+  - `custom_deliverables`: `list[str]` (**required** if `"other"` is in `required_deliverables`)
+  - `methodological_constraints`: list of `"prevent_target_leakage" | "exclude_identifiers" | "check_statistical_assumptions" | "handle_class_imbalance" | "require_sensitivity_analysis" | "fix_random_seed" | "no_causal_claim_without_experiment" | "other"`
+  - `custom_constraints`: `list[str]` (**required** if `"other"` is in `methodological_constraints`)
+  - `initial_hypotheses` (`list[str]`), `business_constraints` (`list[str]`), `completion_criteria` (`list[str]`), `rationale` (`str | null`)
+- **Tie-Breaker & Role Rules:**
+  - Predict a label + explore drivers → `task_type="classification"`, `secondary_tasks=["eda"]`.
+  - Experimental A/B comparison across conversion & revenue → `task_type="hypothesis_testing"`, `converted` as `primary_outcome`, `revenue_usd` as `secondary_outcome`, `variant` as `treatment_or_group` (never put `revenue_usd` or `variant` into `predictor_or_covariate`).
+  - Put IDs (`*_id`, `id`) only in `identifier`, never in `predictor_or_covariate`.
 
 ### Stage 2: `DataProfileInput` (`rda submit-profile`)
 - **Fields:**

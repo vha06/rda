@@ -50,9 +50,14 @@ Initialize the isolated `runs/<run_id>/` directory, hash the raw file, and inspe
 rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode interactive
 ```
 
-### Stage 1 — Task Formulation (`rda submit-task-spec`)
-Ground `TaskSpec` strictly in `00_raw_schema.json`. Separate column roles cleanly (`id_columns`, `group_columns`, `target_column`, `feature_columns`) — never mix IDs, treatment arm labels, or secondary outcomes into `feature_columns`. Write payload to `runs/<run_id>/workspace/tmp/task_spec.json` and submit:
+### Stage 1 — Task Formulation (`rda describe-stage --stage 1` → `rda submit-task-spec`)
+Inspect the semi-open catalog via `rda describe-stage --stage 1` (or [references/schemas_and_conventions.md](references/schemas_and_conventions.md)), then formulate `TaskSpec` grounded strictly in `00_raw_schema.json`:
+- Choose `task_type` (using tie-breakers + optional `secondary_tasks`), `inference_goal`, `required_deliverables`, and `methodological_constraints` from the catalog.
+- Assign `column_roles` partitioning **every** column in `00_raw_schema.json` into its exact role (`primary_outcome`, `secondary_outcome`, `treatment_or_group`, `predictor_or_covariate`, `identifier`, `time_index`, `excluded_or_suspected_leakage`, or `other` + `justification`).
+- Only use `other` (with explicit `justification` / `custom_deliverables` / `custom_constraints`) when the dataset or analytical problem genuinely falls outside the `v1.0` catalog.
+Write payload to `runs/<run_id>/workspace/tmp/task_spec.json` and submit:
 ```bash
+rda describe-stage --stage 1
 rda submit-task-spec --run <run_id> --input runs/<run_id>/workspace/tmp/task_spec.json
 ```
 
