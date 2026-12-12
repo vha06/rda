@@ -16,7 +16,9 @@ reliable-agentic-systems/
 ├── .agents/
 │   └── skills/
 │       └── reliable-data-agent/
-│           └── SKILL.md                        # Agent Skill (`/rda`) hướng dẫn tác tử thao tác đúng luồng 6 giai đoạn với CLI `rda`
+│           ├── SKILL.md                        # Agent Skill (`/rda`) hướng dẫn tác tử thao tác đúng luồng 6 giai đoạn với CLI `rda`
+│           └── references/
+│               └── schemas_and_conventions.md  # Bảng tra cứu nhanh schema JSON, enum hợp lệ và quy ước đặt tên chuẩn (chống drift)
 │
 ├── docs/
 │   ├── PROJECT_STRUCTURE.md                    # Tài liệu cấu trúc thư mục & ghi chú chức năng từng thành phần (tệp này)

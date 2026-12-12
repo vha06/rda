@@ -43,6 +43,43 @@
 
 ---
 
+## Stage-by-Stage Breakdown & Rationale
+
+Each stage in `rda` separates **what the Agent reasons about** from **what deterministic tools verify and lock**, directly targeting a specific failure mode of unconstrained LLM data analysis:
+
+### Stage 0 — Deterministic Ingestion (`rda init-run`)
+- **What happens:** Creates an isolated `runs/<run_id>/` workspace, copies the raw dataset without modifying it, computes its `SHA-256` hash, and deterministically extracts column names, dtypes, non-null/null counts, unique counts, and 5 sample rows into `00_raw_schema.json`.
+- **Why it matters:** Guarantees input immutability and forces the Agent to ground its task formulation in real column names and types rather than hallucinating schema details before seeing the table.
+
+### Stage 1 — Task Formulation (`rda submit-task-spec`)
+- **What happens:** The Agent interprets the user's open-ended query into a structured `TaskSpec` (`01_task_spec.json`): `objective`, `task_type` (`eda`, `hypothesis_testing`, `clustering`, `classification`, `regression`, `mixed`), `target_column`, `feature_columns`, `group_columns`, `id_columns`, `initial_hypotheses`, and `completion_criteria`. `StageGatekeeper` rejects any nonexistent column name.
+- **Why it matters:** Anchors the analytical scope early and separates column roles cleanly (e.g., identifiers vs. experimental groups vs. predictors), making scope drift measurable across repeated runs.
+
+### Stage 2 — Data Inspection & Profiling (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
+- **What happens:** In standard mode, `rda profile-data` computes a deterministic `02_deterministic_profile.json` (descriptive stats, quantiles, skewness, IQR outliers, high numeric correlations, target class balance, and automated warnings such as `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`). An ad-hoc `rda exec-inspect` path is also available for unassisted baseline ablation. The Agent then assigns semantic column roles (such as `id` or `potential_leakage`) and records a `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) in `02_data_profile.json`.
+- **Why it matters:** Real-world tables contain silent traps (numeric IDs, dirty categories, leakage columns, non-normality). Performing context-aware readiness checks *before* planning prevents "garbage in, plausible-sounding garbage out."
+
+### Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` → `rda approve-plan` / `rda replan`)
+- **What happens:** The Agent decomposes the task into an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), preprocessing decisions, `selected_methods`, `evaluation_metrics`, `assumptions_to_check` with fallback strategies, and `split_strategy`.
+  - **Interactive Gate (`--mode interactive`, default):** Execution pauses here so the Agent presents `TaskSpec`, `DataProfile`, and `AnalysisPlan` to the user; `StageGatekeeper` blocks Stage 4 until `rda approve-plan` records user confirmation.
+  - **Autonomous Mode (`--mode autonomous`):** Proceeds automatically for blind multi-run consistency experiments (`pass^k`).
+- **Why it matters:** Stage 3 is the primary source of methodological divergence. Requiring an explicit, acyclic DAG plus assumption-fallback pairs (and human alignment in interactive mode) prevents impulsive coding and makes strategy changes auditable.
+
+### Stage 4 — Data Preparation (`rda exec-prep`)
+- **What happens:** The Agent writes a preparation script using `rda.runtime` (`load_raw_dataframe`, `save_prepared_dataframe`, `save_train_test`) and executes it inside `SandboxExecutor`. Before each run, `prepared_data/` is cleared; after exit 0, `rda` computes `PrepDiffSummary` (before/after row & column counts, missing-value delta, SHA-256 of outputs) and `SplitInfo` into `04_prep_result.json`.
+- **Why it matters:** Isolates data cleaning and train/test splitting from modeling, enforces clean-before-split / fit-on-train-only discipline to prevent data leakage, and produces a hash-verified dataset snapshot for Stage 5.
+
+### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
+- **What happens:** The Agent runs statistical tests, clustering, or predictive models against the hash-verified Stage 4 output inside `SandboxExecutor`, logging structured scalar findings via `record_metric(...)` into `workspace/metrics_ledger.json` and summary breakdowns via `record_table(...)` into `artifacts/tables/`. Outputs are captured in `05_execution_outputs.json`.
+  - **Local Code Retry vs. Bounded Re-plan:** Syntax or runtime bugs are fixed locally within Stage 4/5 (`attempts[]`) without altering the plan; however, if statistical assumptions fail (e.g., severe non-normality invalidating a parametric test), the Agent triggers `rda replan` with a `ReplanTrigger` (capped by `max_replans`), invalidating Stage 4–6 so the pipeline re-runs cleanly under the revised plan.
+- **Why it matters:** Prevents silent methodological failures via assumption checks and bounded re-planning, while extracting machine-readable quantitative evidence instead of relying solely on free-text `stdout`.
+
+### Stage 6 — Insight Synthesis & Evidence Audit (`rda submit-report`)
+- **What happens:** The Agent synthesizes `ExecutionOutputs` into a structured `FinalReport` (`06_final_report.json` and `06_final_report.md`), linking every `AnalyticalClaim` to explicit `evidence_keys` and `cited_values`, plus honest `limitations` and `recommendations`. `rda` automatically audits every cited key against Stage 5 `metrics_ledger.json` and records `evidence_coverage_rate`.
+- **Why it matters:** Blocks "statistical hallucination" by anchoring every narrative claim to verifiable numerical artifacts computed in Stage 5 and creates an end-to-end provenance trail from raw CSV to final conclusion.
+
+---
+
 ## Quick Start
 
 ### 1. Install (Editable Mode)
@@ -98,7 +135,7 @@ pytest -v
 
 ## Using with AI Agents
 
-1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) so the Agent follows the 6-stage protocol and CLI contracts.
+1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) — along with its schema & naming reference at [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — so the Agent follows the 6-stage protocol and CLI contracts.
 2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
    - `load_raw_dataframe()`, `save_prepared_dataframe()`, `save_train_test()`
    - `load_prepared_data()`, `record_metric()`, `record_table()`, `load_run_context()`
@@ -121,7 +158,7 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Formal 6-stage specification, artifact contracts, retry vs. bounded replan semantics, and `PolicyHook` extension points
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Detailed directory tree and file-by-file reference
-- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) for `rda`
+- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) and [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) schema cheat sheet
 - `src/rda/` — Core package (`cli.py`, `runtime.py`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Automated unit and end-to-end integration tests
 
@@ -129,6 +166,6 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 
 ## Development Status
 
-- [x] **Phase 1 (Complete):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, Agent Skill, 3 pilot datasets, and `pytest` suite (`8/8` passing).
+- [x] **Phase 1 (Complete):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper` (with interactive plan approval gate), `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, `/rda` Agent Skill, 3 pilot datasets, and `pytest` suite (`10/10` passing).
 - [ ] **Phase 2 (Next):** Run multi-trial baseline variance benchmarks (`compare-runs`) and design `ConsistencyPolicy` to ground the Consistency dimension.
 - [ ] **Phase 3 (Planned):** Extend policy framework to Robustness, Predictability, and Safety dimensions.
