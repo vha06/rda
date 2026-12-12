@@ -61,12 +61,18 @@ rda describe-stage --stage 1
 rda submit-task-spec --run <run_id> --input runs/<run_id>/workspace/tmp/task_spec.json
 ```
 
-### Stage 2 — Data Inspection & Profiling (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
-- **Standardized RDA mode:** Run `rda profile-data --run <run_id>` to generate `02_deterministic_profile.json` (descriptive stats, correlations, target balance, automated readiness warnings).
-- **Ad-hoc baseline comparison mode:** Use `rda exec-inspect --run <run_id> --script <path>` only when specifically running an unassisted baseline ablation.
-- Assign `semantic_role` for every key column (explicitly flagging `id` and `potential_leakage`) and submit `02_data_profile.json`:
+### Stage 2 — Data Inspection & Profiling (`rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
+- **Inspect Stage 2 semi-open catalog:** Run `rda describe-stage --stage 2` (or consult [references/schemas_and_conventions.md](references/schemas_and_conventions.md)) for fixed `semantic_role`, `anomaly_type`, `recommended_action`, and `readiness_status` IDs.
+- **Choose `profiling_mode` based on the run goal:**
+  - `standardized_tool` (default): Run `rda profile-data --run <run_id>` (task-aware using Stage 1 `TaskSpec`) to generate `02_deterministic_profile.json` (stats including `zero_rate`, correlations, target/group balance with SRM chi-square check, and readiness warnings).
+  - `hybrid`: Run `rda profile-data` first, then run targeted cross-column/format/domain checks via `rda exec-inspect --run <run_id> --script <path>` inside the isolated read-only sandbox (`from rda.runtime import load_raw_dataframe`).
+  - `ad_hoc_sandbox`: Use `rda exec-inspect --run <run_id> --script <path>` alone **only** when running an unassisted baseline ablation without the standardized profiler.
+- Assign `semantic_role` for **every** raw column (using `other` + `justification` only if needed), record `structured_anomalies` referencing catalog IDs and recommended actions, and set `readiness_status` (`blocked` hard-stops Stage 3 planning until resolved):
 ```bash
+rda describe-stage --stage 2
 rda profile-data --run <run_id>
+# Optional (hybrid or ad_hoc_sandbox baseline):
+# rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/inspect.py
 rda submit-profile --run <run_id> --input runs/<run_id>/workspace/tmp/profile_input.json
 ```
 

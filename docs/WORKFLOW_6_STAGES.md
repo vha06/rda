@@ -43,11 +43,16 @@ Nguyên lý cốt lõi của `rda` là **tách bạch phần suy luận ngữ ng
 | :--- | :--- | :--- | :--- |
 | **0. Ingestion** | `init-run` | `00_raw_schema.json`, `manifest.json` | Tạo thư mục cô lập theo `run_id`, ghi nhận `--mode` (`interactive` / `autonomous`), sao chép dữ liệu gốc & tính `sha256`. |
 | **1. Task Formulation** | `describe-stage --stage 1` + `submit-task-spec` | `01_task_spec.json` | Đối chiếu **Danh mục bán mở có phiên bản (`v1.0`)** cho `task_type`, `inference_goal`, `column_roles`, `required_deliverables`, `methodological_constraints`; kiểm tra `column_roles` phủ kín không trùng mọi cột trong `00_raw_schema.json` và bắt buộc có giải trình khi dùng `other`. |
-| **2. Data Profiling** | `profile-data` / `exec-inspect` + `submit-profile` | `02_deterministic_profile.json`, `02_data_profile.json` | Hỗ trợ 2 chế độ cho đối chứng: `standardized_tool` (`profile-data`) và `ad_hoc_sandbox` (`exec-inspect`); xác minh tên cột trong `semantic_annotations`. |
+| **2. Data Profiling** | `describe-stage --stage 2` + `profile-data` / `exec-inspect` + `submit-profile` | `02_deterministic_profile.json`, `02_data_profile.json` | Kết hợp **Danh mục bán mở GĐ2 (`v1.0`)** và profiler gắn ngữ cảnh `TaskSpec` (`zero_rate`, `ZERO_INFLATION`, `SUSPECTED_LEAKAGE_CORRELATION`, `HIGH_MULTICOLLINEARITY`, `SCALE_DISPARITY`, `group_balance` / `GROUP_IMBALANCE_SRM`); xác minh cột & không trùng lặp trong `semantic_annotations` / `structured_anomalies`, cảnh báo lệch vai trò GĐ1–GĐ2, và chặn cứng sang GĐ3 nếu `readiness_status == "blocked"`. |
 | **3. Analytical Planning** | `submit-plan` / `replan` / `approve-plan` | `03_plan_v1.json`, `03_replan_trigger_v{k}.json` | Yêu cầu hoàn thành GĐ0–GĐ2; kiểm tra DAG hợp lệ không chu trình; giới hạn `replan <= max_replans`; ở chế độ `interactive`, bắt buộc `approve-plan` trước GĐ4. |
 | **4. Data Preparation** | `exec-prep` | `04_prep_result.json`, `workspace/prep_v{n}.py`, `prepared_data/` | Yêu cầu hoàn thành GĐ3 (và đã `approve-plan` nếu ở `interactive`); chạy sandbox cô lập; xóa sạch `prepared_data/` cũ; tính `PrepDiffSummary` và `SplitInfo`. |
 | **5. Execution & Mining** | `exec-analysis` | `05_execution_outputs.json`, `workspace/analysis_v{n}.py`, `metrics_ledger.json`, `artifacts/` | Yêu cầu GĐ4 `status == "success"` và khớp đúng `plan_version` hiện hành; thu `metrics_ledger.json` & hash toàn bộ artifacts. |
 | **6. Insight Synthesis** | `submit-report` | `06_final_report.json`, `06_final_report.md` | Yêu cầu GĐ5 `status == "success"` khớp `plan_version`; đối soát mọi `evidence_keys` trong `claims` với `metrics_ledger.json` để sinh `evidence_audit`. |
+
+### 2.1 Cơ chế 3 chế độ khảo sát & vai trò Sandbox ở Stage 2 (`profiling_mode`)
+- `standardized_tool` (`rda profile-data`): chế độ mặc định, chạy profiler tất định gắn `TaskSpec` để lấy nền bằng chứng nhất quán 100% qua mọi lần chạy.
+- `hybrid` (`rda profile-data` + `rda exec-inspect`): giữ nền profiler chuẩn đồng thời cho phép Agent chạy script kiểm tra tùy biến trong `SandboxExecutor` (cô lập subprocess, timeout, ép UTF-8, nạp dữ liệu gốc bất biến qua `rda.runtime.load_raw_dataframe`, lưu snapshot `workspace/inspect_v{n}.py` + SHA-256 vào `trace.jsonl`) cho các bẫy logic chéo cột hoặc định dạng dị biệt.
+- `ad_hoc_sandbox` (chỉ `rda exec-inspect`): chế độ đối chứng baseline (ablation) khi không dùng công cụ profiler chuẩn để đo độ dao động tự nhiên của Agent.
 
 ---
 

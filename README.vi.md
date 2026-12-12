@@ -133,9 +133,118 @@ Mỗi giai đoạn trong `rda` phân tách rõ **phần Agent tự chủ suy lu�
 
 </details>
 
-### Stage 2 — Khảo sát & Lập hồ sơ dữ liệu (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
-- **Công việc thực hiện:** Ở chế độ chuẩn, `rda profile-data` sinh hồ sơ tất định `02_deterministic_profile.json` (thống kê mô tả, phân vị, độ lệch skewness, ngoại lai IQR, tương quan cao, cân bằng lớp mục tiêu và cảnh báo tự động như `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`). Ngoài ra có lệnh `rda exec-inspect` phục vụ chạy đối chứng baseline không dùng profiler chuẩn. Sau đó Agent gắn nhãn vai trò ngữ nghĩa (như `id` hay `potential_leakage`) và chốt trạng thái sẵn sàng (`ready`, `ready_with_cleaning`, `blocked`) vào `02_data_profile.json`.
-- **Ý nghĩa:** Dữ liệu thực tế luôn ẩn chứa nhiều bẫy ngầm (mã ID dạng số, chuỗi bẩn hoa/thường, biến rò rỉ hậu kiểm, phân phối lệch). Đánh giá mức độ sẵn sàng theo ngữ cảnh *trước khi* lập kế hoạch giúp chặn lỗi "rác vào, kết luận sai nhưng nghe hợp lý ra".
+### Stage 2 — Khảo sát & Lập hồ sơ dữ liệu (`rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
+- **Công việc thực hiện:**
+  1. Agent gọi `rda describe-stage --stage 2` (hoặc `--json-out`) để đọc **Danh mục bán mở Giai đoạn 2 (`v1.0`)**.
+  2. Ở chế độ chuẩn, `rda profile-data` chạy profiler tất định **gắn ngữ cảnh `TaskSpec` từ GĐ1** để sinh `02_deterministic_profile.json` (thống kê mô tả gồm cả `zero_rate`, tương quan cao, cân bằng lớp mục tiêu & cân bằng nhóm kèm kiểm định SRM chi-square, cùng cảnh báo tự động như `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `ZERO_INFLATION`, `SUSPECTED_LEAKAGE_CORRELATION`, `HIGH_MULTICOLLINEARITY`, `SCALE_DISPARITY`, `CLASS_IMBALANCE`, `GROUP_IMBALANCE_SRM`). Ngoài ra vẫn hỗ trợ `rda exec-inspect` cho kiểm tra định dạng tùy chỉnh hoặc chạy đối chứng baseline.
+  3. Agent gắn vai trò ngữ nghĩa cho từng cột (`semantic_annotations`), ghi danh sách bất thường chuẩn hóa `structured_anomalies` (kèm `recommended_action`) và chốt `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) vào `02_data_profile.json`. Mọi lựa chọn `"other"` bắt buộc có `justification` và được đánh dấu `CATALOG_EXTENSION_USED`; `StageGatekeeper` cảnh báo nếu vai trò bị lệch giữa GĐ1–GĐ2 và **chặn cứng sang GĐ3** khi `readiness_status == "blocked"`.
+- **Ý nghĩa:** Dữ liệu thực tế luôn ẩn chứa nhiều bẫy ngầm (ID dạng số, chuỗi bẩn hoa/thường, biến 0-inflated, rò rỉ hậu kiểm, chênh lệch thang đo hay lệch tỷ lệ mẫu SRM). Gắn kiểm tra tất định theo ngữ cảnh với danh mục bất thường–hành động chuẩn giúp phát hiện sớm mà vẫn mở lối cho ngoại lệ có giải trình.
+
+<details>
+<summary><strong>Cơ chế Sandbox ở Stage 2 (<code>rda exec-inspect</code>) — Vai trò, 3 chế độ & Cách chạy thử</strong></summary>
+
+Ở Stage 2, bước "khám dữ liệu" có thể thực hiện theo **3 chế độ (`profiling_mode`)**:
+
+| Chế độ (`profiling_mode`) | Lệnh CLI sử dụng | Khi nào nên dùng | Vai trò trong nghiên cứu RDA |
+| :--- | :--- | :--- | :--- |
+| `standardized_tool` (Mặc định) | `rda profile-data` | Hầu hết các tác vụ chuẩn: dùng profiler tất định gắn `TaskSpec` để không bỏ sót bẫy cơ bản. | **Nhóm chuẩn hóa RDA:** đảm bảo tính tất định 100% ở bước lấy bằng chứng dữ liệu giữa các lần chạy. |
+| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | Cần kiểm tra thêm bẫy nghiệp vụ đặc thù mà profiler cố định chưa phủ hết (vd. giá trị vô lý, trộn định dạng ngày, mâu thuẫn chéo giữa 2 cột). | **Lối mở an toàn:** giữ khung bằng chứng chuẩn nhưng không trói tay Agent trước dữ liệu lạ. |
+| `ad_hoc_sandbox` | Chỉ `rda exec-inspect` | Khi chạy thực nghiệm đối chứng (ablation), không dùng profiler có sẵn mà để Agent tự viết code EDA. | **Nhóm đối chứng Baseline:** đo mức dao động tự nhiên của Agent khi tự khám phá dữ liệu không có công cụ chuẩn. |
+
+**Sandbox (`SandboxExecutor`) làm gì khi chạy `rda exec-inspect`?**
+1. **Cô lập tiến trình & giới hạn thời gian:** Chạy script Python trong subprocess riêng (`cwd = runs/<run_id>/workspace`), ép UTF-8 và áp dụng timeout mặc định `120s` (tùy chỉnh qua `--timeout`).
+2. **Nạp dữ liệu gốc bất biến:** Script đọc dữ liệu qua `from rda.runtime import load_raw_dataframe` (từ biến môi trường `RDA_RAW_DATA_PATH`), tách biệt hoàn toàn với thư mục `prepared_data/` của Stage 4.
+3. **Lưu vết kiểm toán (Audit Trail):** Tự động sao chép snapshot script thành `workspace/inspect_v{n}.py`, băm SHA-256, ghi lại `exit_code`, thời gian chạy và nhật ký vào `trace.jsonl`.
+
+**Chạy thử nhanh trên một run đã có Stage 0 & Stage 1 (`runs/<run_id>/`):**
+
+1. Tạo file `runs/<run_id>/workspace/tmp/check_logic.py` để kiểm tra điều kiện chéo giữa các cột (ví dụ trên tập A/B `ab_pricing_experiment.csv`):
+
+```python
+from rda.runtime import load_raw_dataframe
+
+df = load_raw_dataframe()
+bad_rev = df[(df["converted"] == 0) & (df["revenue_usd"] > 0)]
+neg_dur = df[df["session_duration_sec"] < 0]
+print("converted==0 nhung revenue>0:", len(bad_rev))
+print("session_duration_sec < 0:", len(neg_dur))
+```
+
+2. Chạy script trong sandbox của `rda`:
+
+```bash
+rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic.py
+```
+
+3. Khi nộp hồ sơ cuối cùng ở Stage 2 (`rda submit-profile`), đặt `"profiling_mode": "hybrid"` (nếu chạy sau `profile-data`) hoặc `"ad_hoc_sandbox"` (nếu chỉ chạy `exec-inspect`), và ghi nhận các phát hiện vừa kiểm chứng vào `structured_anomalies`.
+
+</details>
+
+<details>
+<summary><strong>Tham chiếu Danh mục Bán mở Stage 2 (v1.0) — Bấm để mở rộng 4 danh mục</strong></summary>
+
+> Danh sách các lựa chọn chuẩn do `rda describe-stage --stage 2` cung cấp để ổn định phân loại ngữ nghĩa cột, loại bất thường và hành động xử lý ở Giai đoạn 2 (`02_data_profile.json`). Nếu chọn `other` phải đi kèm `justification`.
+
+**1. Vai trò ngữ nghĩa của cột (`semantic_annotations[*].semantic_role`)**
+
+| Mã ID | Vai trò | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `id` | Mã định danh | Cột chỉ dùng để nối bảng, khử trùng lặp hoặc tra cứu bản ghi. | Định danh duy nhất hoặc bán duy nhất (vd. `user_id`, `row_id`, `account_id`) loại khỏi mô hình hóa. |
+| `target` | Biến mục tiêu / Kết quả chính | Nhãn mục tiêu trong học có giám sát hoặc KPI chính trong kiểm định giả thuyết. | Biến phụ thuộc hoặc chỉ số kết quả chính cần đánh giá. |
+| `continuous_feature` | Đặc trưng liên tục | Tuổi, số tiền, thời lượng, số đếm hoặc đại lượng đo liên tục/tỷ lệ. | Đại lượng số trên thang đo liên tục phù hợp tính toán số học và chuẩn hóa. |
+| `categorical_feature` | Đặc trưng phân loại danh nghĩa | Nhãn nhánh A/B (`variant`), kênh, vùng miền, loại thiết bị hoặc chuỗi rời rạc. | Biến rời rạc đại diện cho các nhóm, nhánh thử nghiệm hoặc phân loại không thứ tự. |
+| `ordinal_feature` | Đặc trưng thứ bậc | Hạng thành viên, mức đánh giá (1–5), trình độ hoặc mức độ nghiêm trọng. | Biến rời rạc có thứ tự xếp hạng rõ ràng nhưng khoảng cách không nhất thiết đều nhau. |
+| `datetime` | Mốc thời gian | Thời điểm sự kiện, ngày đăng ký hoặc kỳ quan sát. | Cột ngày/giờ dùng để sắp xếp, chia cửa sổ hoặc tách tập theo thời gian. |
+| `potential_leakage` | Cột nghi rò rỉ dữ liệu | Cột có tương quan cực cao với mục tiêu hoặc phát sinh sau thời điểm kết quả. | Biến hậu kiểm, biến thay thế mục tiêu hoặc phái sinh tất định từ nhãn mục tiêu. |
+| `drop_candidate` | Ứng viên loại bỏ | Cột hằng số, khuyết thiếu quá lớn (`>90%`) hoặc trùng lặp dư thừa thông tin. | Cột dư thừa, gần như không đổi hoặc thiếu thông tin nên loại bỏ. |
+| `other` | Vai trò ngữ nghĩa khác (Mở rộng) | Chỉ dùng khi không có vai trò cố định nào phù hợp; bắt buộc ghi `justification`. | Ngữ nghĩa chuyên biệt ngoài danh sách chuẩn (vd. văn bản tự do, tọa độ địa lý, JSON). |
+
+**2. Loại bất thường dữ liệu (`structured_anomalies[*].anomaly_type`)**
+
+| Mã ID | Loại bất thường | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `missing_values` | Giá trị khuyết thiếu | Khi `missing_pct > 0` cần điền khuyết, tạo cờ thiếu hoặc loại cột. | Có giá trị rỗng, `null` hoặc `NaN` ở một hoặc nhiều cột. |
+| `duplicate_rows` | Dòng trùng lặp | Khi `duplicate_rows > 0` làm sai lệch cỡ mẫu, chia tập hoặc sai số chuẩn. | Phát hiện các bản ghi giống hệt nhau trong tập dữ liệu. |
+| `constant_or_near_constant` | Cột hằng số / gần hằng số | Cột không mang lại thông tin phân biệt giữa các bản ghi. | Cột chỉ có `<= 1` giá trị khác rỗng hoặc phương sai gần bằng 0. |
+| `skewness` | Độ lệch phân phối nặng | Phân phối đuôi dài (`revenue`, `latency`, độ dài phiên) dễ làm méo kiểm định trung bình. | Cột số có độ bất đối xứng lớn (vd. `\|skewness\| > 2.0`). |
+| `outliers` | Ngoại lai cực đoan | Tỷ lệ giá trị nằm ngoài rào IQR lớn (`>5%`) cần winsorize hoặc dùng thước đo bền. | Nhiều quan sát vượt ra ngoài ngưỡng `1.5*IQR`. |
+| `zero_inflation` | Tập trung quá nhiều số 0 | Chỉ số bán liên tục (`chi tiêu`, `click`, `chuyển đổi`) có khối lượng 0 áp đảo. | Tỷ lệ giá trị bằng 0 rất cao (vd. `zero_rate >= 0.30`) làm méo trung bình/phương sai. |
+| `suspected_leakage` | Nghi ngờ rò rỉ mục tiêu | Khi một đặc trưng bám sát bất thường hoặc bắt nguồn từ biến mục tiêu. | Đặc trưng có tương quan cực cao (`\|r\| >= 0.90`) hoặc phụ thuộc hậu kiểm với mục tiêu. |
+| `high_multicollinearity` | Đa cộng tuyến cao | Cần lưu ý khi chạy hồi quy tuyến tính/logistic hoặc đánh giá tầm quan trọng biến. | Cặp biến đầu vào có tương quan tuyến tính mạnh (`\|r\| >= 0.85`). |
+| `scale_disparity` | Chênh lệch thang đo lớn | Ảnh hưởng mô hình dựa trên khoảng cách (`K-Means`, `KNN`) hoặc có điều chuẩn. | Độ lệch chuẩn giữa các cột số chênh lệch nhiều bậc độ lớn (`>= 100` lần). |
+| `group_imbalance_srm` | Lệch phân bổ nhóm / SRM | Thực nghiệm A/B hoặc nghiên cứu so sánh có tỷ lệ phân nhóm bất thường. | Kích thước các nhóm thử nghiệm lệch có ý nghĩa thống kê so với phân bổ cân bằng (`chi-square p < 0.001`). |
+| `target_imbalance` | Mất cân bằng lớp mục tiêu | Phân loại cần chia tập phân tầng, trọng số lớp hoặc dùng PR-AUC/F1. | Lớp chiếm ưu thế có tỷ lệ quá cao (vd. `>= 80%`), dễ gây ảo giác accuracy. |
+| `type_or_format_mismatch` | Sai lệch kiểu / định dạng | Phát hiện qua `exec-inspect` khi kiểu dữ liệu gốc không khớp ngữ nghĩa thật. | Số lưu dưới dạng chuỗi, lẫn định dạng ngày, mã lính canh (vd. `-999`) hoặc dư khoảng trắng. |
+| `other` | Bất thường khác (Mở rộng) | Chỉ dùng khi không có loại cố định nào khớp; bắt buộc ghi `justification`. | Bất thường đặc thù miền dữ liệu ngoài danh sách chuẩn. |
+
+**3. Hành động xử lý khuyến nghị (`structured_anomalies[*].recommended_action`)**
+
+| Mã ID | Hành động khuyến nghị | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `drop_column` | Loại bỏ cột | Cột hằng số, khuyết thiếu quá nặng hoặc trùng lặp dư thừa. | Loại bỏ hoàn toàn cột trước khi mô hình hóa hoặc kiểm định. |
+| `drop_duplicates` | Xóa dòng trùng lặp | Dòng trùng lặp làm phình cỡ mẫu hoặc rò rỉ giữa `train` và `test`. | Khử trùng lặp ở GĐ4 kèm đối soát chênh lệch số dòng. |
+| `impute` | Điền khuyết giá trị | Đặc trưng có ích nhưng bị thiếu ở mức vừa phải. | Điền giá trị (vd. trung vị/mode trong `train`/CV, kèm cờ báo thiếu nếu cần). |
+| `log_or_power_transform` | Biến đổi Log / Lũy thừa | Chỉ số lệch phải nặng hoặc mô hình giả định tuyến tính/chuẩn. | Áp dụng `log1p`, Box-Cox hoặc Yeo-Johnson để ổn định phương sai và giảm lệch. |
+| `winsorize_or_clip` | Winsorize / Cắt ngưỡng ngoại lai | Giá trị cực đoan hợp lệ nhưng kéo lệch quá mức trung bình hay hồi quy. | Chặn giá trị biên theo phân vị (chỉ `fit` ngưỡng trên tập `train`). |
+| `robust_or_nonparametric` | Dùng phương pháp bền / phi tham số | Phân phối lệch nặng, nhiều số 0 hoặc ngoại lai không muốn biến đổi. | Chọn Mann-Whitney U, Spearman, hồi quy Huber/quantile hoặc mô hình cây. |
+| `scale_features` | Chuẩn hóa thang đo đặc trưng | Chênh lệch thang đo khi dùng K-Means, PCA, SVM hoặc hồi quy điều chuẩn. | Dùng `StandardScaler` hoặc `RobustScaler` (`fit` trên tập `train` ở GĐ4). |
+| `encode_categorical` | Mã hóa biến phân loại / thứ bậc | Biến danh nghĩa hoặc thứ bậc cần chuyển sang số cho thuật toán. | Áp dụng one-hot, ordinal hoặc target encoding nhất quán giữa các tập. |
+| `flag_leakage_exclude` | Đánh dấu rò rỉ & Loại trừ | Cột có dấu hiệu `suspected_leakage` đối với biến mục tiêu. | Loại bỏ tường minh khỏi tập đặc trưng đầu vào và kiểm tra độ nhạy nếu cần. |
+| `reconcile_srm_or_reweight` | Đối soát SRM / Kiểm tra phân bổ | Khi có `group_imbalance_srm` rõ rệt trong thử nghiệm A/B hoặc nhóm so sánh. | Kiểm tra quy trình chia nhánh, cân bằng biến nền hoặc tạm dừng kết luận nhân quả. |
+| `stratify_or_rebalance` | Chia tập phân tầng / Cân bằng lớp | Khi gặp `target_imbalance` trong phân loại có giám sát. | Dùng stratified split, class weight và thước đo nhạy lớp thiểu số (PR-AUC, F1). |
+| `keep_and_document` | Giữ nguyên & Ghi chú | Biến thiên cấu trúc bình thường (vd. nhiều số 0 tự nhiên ở chi tiêu chuyển đổi). | Giữ nguyên cột và phân phối, chỉ ghi nhận làm bối cảnh phân tích. |
+| `block_and_escalate` | Chặn luồng & Báo người dùng | Hỏng dữ liệu nghiêm trọng, mất cột mục tiêu/nhóm hoặc SRM nặng chưa rõ nguyên nhân. | Đặt `readiness_status='blocked'` và yêu cầu người dùng xác nhận/bổ sung trước GĐ3. |
+| `other` | Hành động khác (Mở rộng) | Chỉ dùng khi các hành động cố định không bao phủ được bước xử lý; bắt buộc `justification`. | Biện pháp xử lý chuyên biệt ngoài danh sách chuẩn. |
+
+**4. Trạng thái sẵn sàng dữ liệu (`readiness_status`)**
+
+| Mã ID | Trạng thái | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `ready` | Sẵn sàng lập kế hoạch | Lược đồ sạch, không có lỗi chặn luồng và cột nhóm/mục tiêu hợp lệ. | Dữ liệu ổn định, hầu như không cần làm sạch thêm. |
+| `ready_with_cleaning` | Sẵn sàng kèm làm sạch | Có khuyết thiếu, trùng lặp, lệch phân phối, lệch thang đo hoặc cần loại cột rò rỉ. | Có thể đi tiếp sang GĐ3 với điều kiện GĐ4 xử lý đúng các bất thường đã ghi nhận. |
+| `blocked` | Bị chặn (Cần người dùng xử lý) | Thiếu/hỏng cột mục tiêu hoặc nhóm, SRM nghiêm trọng hoặc số dòng hợp lệ quá ít. | Cổng chặn cứng không cho sang GĐ3/GĐ4 cho tới khi khắc phục sự cố dữ liệu. |
+
+</details>
 
 ### Stage 3 — Lập kế hoạch phân tích & Cổng duyệt (`rda submit-plan` → `rda approve-plan` / `rda replan`)
 - **Công việc thực hiện:** Agent phân rã bài toán thành đồ thị thực thi không chu trình **DAG** (`03_plan_v{k}.json`), nêu rõ từng bước (`stage4_prep` / `stage5_execution`), quyết định tiền xử lý, danh sách phương pháp (`selected_methods`), thước đo đánh giá, danh sách giả định cần kiểm tra kèm phương án dự phòng (`assumptions_to_check`), và chiến lược chia tập (`split_strategy`).

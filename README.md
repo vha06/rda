@@ -133,9 +133,118 @@ Each stage in `rda` separates **what the Agent reasons about** from **what deter
 
 </details>
 
-### Stage 2 — Data Inspection & Profiling (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
-- **What happens:** In standard mode, `rda profile-data` computes a deterministic `02_deterministic_profile.json` (descriptive stats, quantiles, skewness, IQR outliers, high numeric correlations, target class balance, and automated warnings such as `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`). An ad-hoc `rda exec-inspect` path is also available for unassisted baseline ablation. The Agent then assigns semantic column roles (such as `id` or `potential_leakage`) and records a `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) in `02_data_profile.json`.
-- **Why it matters:** Real-world tables contain silent traps (numeric IDs, dirty categories, leakage columns, non-normality). Performing context-aware readiness checks *before* planning prevents "garbage in, plausible-sounding garbage out."
+### Stage 2 — Data Inspection & Profiling (`rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
+- **What happens:**
+  1. The Agent inspects Stage 2's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 2` (or `rda describe-stage --stage 2 --json-out`).
+  2. In standard mode, `rda profile-data` runs a **task-aware** deterministic profiler parameterized by Stage 1's `TaskSpec`, saving `02_deterministic_profile.json` (descriptive stats including `zero_rate`, correlations, target/group balance with chi-square SRM check, and automated warnings including `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `ZERO_INFLATION`, `SUSPECTED_LEAKAGE_CORRELATION`, `HIGH_MULTICOLLINEARITY`, `SCALE_DISPARITY`, `CLASS_IMBALANCE`, and `GROUP_IMBALANCE_SRM`). An ad-hoc `rda exec-inspect` path remains available for custom formatting/date checks or baseline ablation.
+  3. The Agent assigns a semantic role to every raw column (`semantic_annotations`), records catalog-standardized `structured_anomalies` (paired with `recommended_action`), and sets `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) in `02_data_profile.json`. Custom `"other"` entries require non-empty `justification` and trigger `CATALOG_EXTENSION_USED` trace flags; `StageGatekeeper` warns on Stage 1→2 role shifts and **hard-blocks Stage 3** whenever `readiness_status == "blocked"`.
+- **Why it matters:** Real-world tables contain silent traps (numeric IDs, dirty categories, zero-inflated metrics, leakage columns, extreme scale gaps, sample ratio mismatch). Coupling task-aware deterministic detection with a guided anomaly/action catalog prevents silent traps while leaving a justified escape hatch for unexpected domain anomalies.
+
+<details>
+<summary><strong>Stage 2 Sandbox Mechanism (<code>rda exec-inspect</code>) — Role, 3 Modes & Quick Try</strong></summary>
+
+In Stage 2, inspecting the raw dataset supports **3 `profiling_mode` options**:
+
+| Mode (`profiling_mode`) | CLI Command(s) | When to Use | Role in RDA Research |
+| :--- | :--- | :--- | :--- |
+| `standardized_tool` (Default) | `rda profile-data` | Standard workflows: uses the task-aware deterministic profiler so core traps are never missed. | **Standardized RDA arm:** guarantees 100% deterministic baseline evidence across repeated runs. |
+| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | When custom domain/cross-column checks are needed beyond fixed heuristics (e.g., impossible domain ranges, mixed date strings, cross-column contradictions). | **Safe escape hatch:** keeps deterministic core coverage while allowing targeted deep inspection. |
+| `ad_hoc_sandbox` | `rda exec-inspect` only | Ablation experiments where the Agent writes its own EDA script from scratch without the standardized profiler. | **Unassisted baseline arm:** measures natural cross-run variance when the Agent improvises inspection code. |
+
+**What does the Stage 2 Sandbox (`SandboxExecutor`) guarantee during `rda exec-inspect`?**
+1. **Subprocess Isolation & Timeout:** Runs the inspection script in an isolated subprocess (`cwd = runs/<run_id>/workspace`) with UTF-8 stdio and an enforced timeout (`120s` default via `--timeout`).
+2. **Immutable Raw Input:** Scripts read raw data via `from rda.runtime import load_raw_dataframe` (backed by `RDA_RAW_DATA_PATH`), keeping Stage 4's `prepared_data/` untouched.
+3. **Full Audit Trail:** Automatically snapshots the script to `workspace/inspect_v{n}.py`, hashes it with SHA-256, and logs `exit_code` and execution duration into `trace.jsonl`.
+
+**Quick Try on a run that already completed Stage 0 & Stage 1 (`runs/<run_id>/`):**
+
+1. Create `runs/<run_id>/workspace/tmp/check_logic.py` to test custom cross-column invariants (e.g., on `ab_pricing_experiment.csv`):
+
+```python
+from rda.runtime import load_raw_dataframe
+
+df = load_raw_dataframe()
+bad_rev = df[(df["converted"] == 0) & (df["revenue_usd"] > 0)]
+neg_dur = df[df["session_duration_sec"] < 0]
+print("converted==0 with revenue>0:", len(bad_rev))
+print("session_duration_sec < 0:", len(neg_dur))
+```
+
+2. Execute it inside the `rda` sandbox:
+
+```bash
+rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic.py
+```
+
+3. When submitting `02_data_profile.json` via `rda submit-profile`, set `"profiling_mode": "hybrid"` (if combined with `profile-data`) or `"ad_hoc_sandbox"` (if only `exec-inspect` was used), and record any discovered issues in `structured_anomalies`.
+
+</details>
+
+<details>
+<summary><strong>Stage 2 Semi-Open Catalog Reference (v1.0) — Click to expand all 4 categories</strong></summary>
+
+> Fixed catalog options used by `rda describe-stage --stage 2` to stabilize column semantics, anomaly classification, and remediation recommendations in Stage 2 (`02_data_profile.json`). Using `other` requires a non-empty `justification`.
+
+**1. Semantic Column Roles (`semantic_annotations[*].semantic_role`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | Identifier | Columns used only for joining, deduplication, or record lookup. | Unique or semi-unique record identifier (e.g., `user_id`, `row_id`, `account_id`) excluded from modeling. |
+| `target` | Target / Primary Outcome | Supervised targets or primary KPI metrics in hypothesis testing. | Primary dependent variable, label, or outcome metric evaluated in the task. |
+| `continuous_feature` | Continuous Feature | Ages, amounts, durations, counts, or continuous sensor/financial values. | Numeric measurement on a continuous or ratio scale suitable for arithmetic and scaling. |
+| `categorical_feature` | Categorical Feature | Group/variant assignments, channels, regions, device types, or string categories. | Discrete nominal feature representing unordered groups, treatments, or categories. |
+| `ordinal_feature` | Ordinal Feature | Tiers, satisfaction ratings (1-5), education levels, or ordered severity bands. | Discrete feature with a meaningful rank ordering but not necessarily uniform intervals. |
+| `datetime` | Datetime / Timestamp | Event timestamps, signup dates, or observation periods. | Temporal timestamp or date column used for ordering, windowing, or time-based splits. |
+| `potential_leakage` | Potential Leakage Column | Columns with suspiciously high target correlation or post-treatment timestamps. | Post-outcome feature, proxy target, or deterministic derivative of the target that would leak future info. |
+| `drop_candidate` | Drop Candidate | Constant columns, >90% missing columns, or duplicated redundant signals. | Redundant, near-constant, excessively missing, or uninformative column recommended for removal. |
+| `other` | Custom Semantic Role Extension | Only when none of the fixed semantic roles capture the column; requires `justification`. | Specialized column semantics (e.g., free text, geo-coordinate, JSON blob, survival censoring flag). |
+
+**2. Structured Anomaly Types (`structured_anomalies[*].anomaly_type`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `missing_values` | Missing Values | When `missing_pct > 0` requires imputation, missingness flags, or column exclusion. | Null, NaN, or empty entries present in one or more columns. |
+| `duplicate_rows` | Duplicate Rows | When `duplicate_rows > 0` can bias counts, splits, or standard errors. | Exact duplicate records detected across the dataset. |
+| `constant_or_near_constant` | Constant or Near-Constant Column | Columns carrying no discriminative signal across rows. | Column containing `<= 1` distinct non-null value or near-zero variance. |
+| `skewness` | Heavy Skewness | Long-tailed distributions (`revenue`, `latency`, `session length`) sensitive to mean-based tests. | Numeric column with strong asymmetry (e.g., `\|skewness\| > 2.0`). |
+| `outliers` | Extreme Outliers | Heavy outlier contamination (`>5%` IQR outliers) requiring winsorization or robust estimators. | Substantial fraction of observations outside `1.5*IQR` fences. |
+| `zero_inflation` | Zero Inflation | Semi-continuous metrics (`spend`, `clicks`, `conversions`) with excess zero mass. | High concentration of exact zeros (e.g., `zero_rate >= 0.30`) distorting means or variance. |
+| `suspected_leakage` | Suspected Target Leakage | When a predictor closely mirrors or derives from the target variable. | Feature exhibiting suspiciously extreme correlation (`\|r\| >= 0.90`) or conceptual post-outcome dependency with target. |
+| `high_multicollinearity` | High Multicollinearity | Linear/logistic modeling or feature attribution stability concerns. | Pair of predictors with strong linear correlation (`\|r\| >= 0.85`) inflating coefficient variance. |
+| `scale_disparity` | Feature Scale Disparity | Distance-based (`K-Means`, `KNN`) or regularized linear models sensitive to feature scale. | Numeric features span orders-of-magnitude different standard deviations (`>= 100x` ratio). |
+| `group_imbalance_srm` | Group Imbalance / Sample Ratio Mismatch | A/B tests or comparative studies where group sizes show unexpected skew. | Experiment or comparison groups deviate significantly from expected balanced allocation (`chi-square p < 0.001`). |
+| `target_imbalance` | Target Class Imbalance | Classification tasks needing stratified splits, class weights, or PR-AUC/F1 metrics. | Dominant target class represents a high majority (e.g., `>= 80%`), risking accuracy traps. |
+| `type_or_format_mismatch` | Type or Format Mismatch | Identified via `exec-inspect` when raw dtype does not match true domain semantics. | Numeric values stored as strings, mixed date formats, sentinel codes (e.g., `-999`), or dirty whitespace. |
+| `other` | Custom Anomaly Extension | Only when none of the fixed anomaly types fit; requires `justification`. | Domain-specific or structural anomaly outside the standard list. |
+
+**3. Recommended Actions (`structured_anomalies[*].recommended_action`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `drop_column` | Drop Column | Constant columns, unrecoverable high-missingness columns, or redundant duplicates. | Remove column entirely before modeling or downstream testing. |
+| `drop_duplicates` | Drop Duplicate Rows | Exact duplicate rows skewing sample size or leaking across train/test splits. | Deduplicate identical rows in Stage 4 with logged row-count reconciliation. |
+| `impute` | Impute Missing Values | Informative features with moderate missingness. | Fill missing entries (e.g., median/mode within CV/train fold, plus optional missingness indicator). |
+| `log_or_power_transform` | Log or Power Transform | Heavily right-skewed positive metrics or linear-assumption models. | Apply `log1p`, Box-Cox, or Yeo-Johnson transformation to stabilize variance and reduce skew. |
+| `winsorize_or_clip` | Winsorize or Clip Outliers | Valid extreme values that unduly leverage parametric means or linear fits. | Cap extreme values at quantile bounds (fit on training split when supervised). |
+| `robust_or_nonparametric` | Use Robust or Non-Parametric Method | Heavy skewness, zero inflation, or outliers where transformation is undesirable. | Select Mann-Whitney U, Spearman, Huber/quantile regression, or tree-based models resilient to skew/zeros. |
+| `scale_features` | Standardize / Scale Features | Scale disparity across features used in K-Means, PCA, SVM, or regularized regression. | Apply `StandardScaler` or `RobustScaler` fitted on training data in Stage 4. |
+| `encode_categorical` | Encode Categorical / Ordinal Features | Nominal or ordinal features required by numeric estimators. | Apply one-hot, ordinal, or target encoding consistently across splits. |
+| `flag_leakage_exclude` | Flag Leakage & Exclude | Columns exhibiting `suspected_leakage` against the target. | Explicitly drop suspected leakage column from predictors and document sensitivity check. |
+| `reconcile_srm_or_reweight` | Reconcile SRM / Check Allocation | Significant `group_imbalance_srm` in A/B or comparative cohorts. | Audit experiment assignment pipeline, check covariates, or block causal claims until SRM is explained. |
+| `stratify_or_rebalance` | Stratify Splits or Rebalance Classes | Notable `target_imbalance` in supervised classification. | Use stratified train/test splitting, class weights, and imbalance-aware metrics (PR-AUC, F1). |
+| `keep_and_document` | Keep As-Is & Document | Benign structural variation (e.g., expected zero inflation in conversion spend) that needs no mutation. | Retain column or distribution unchanged while recording its properties as analytical context. |
+| `block_and_escalate` | Block Run & Escalate to User | Critical data corruption, missing target/group column, or severe unresolved SRM. | Set `readiness_status='blocked'` and require user clarification or repaired input data before Stage 3. |
+| `other` | Custom Action Extension | Only when fixed recommended actions do not cover the needed step; requires `justification`. | Specialized remediation action outside the fixed catalog. |
+
+**4. Data Readiness Statuses (`readiness_status`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `ready` | Ready for Planning | Clean schema, no critical anomalies, and validated group/target alignment. | Dataset is structurally sound with no blocking issues and minimal or zero cleaning needed. |
+| `ready_with_cleaning` | Ready with Cleaning | Standard missingness, duplicates, skewness, scale disparity, or drop/leakage exclusions. | Dataset can proceed to Stage 3 planning provided Stage 4 addresses documented anomalies/preprocessing. |
+| `blocked` | Blocked (Requires User Intervention) | Missing/corrupted target or group column, severe unexplained SRM, or insufficient usable rows. | Hard gate blocks progression to Stage 3/4 due to critical structural, leakage, or integrity failures. |
+
+</details>
 
 ### Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` → `rda approve-plan` / `rda replan`)
 - **What happens:** The Agent decomposes the task into an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), preprocessing decisions, `selected_methods`, `evaluation_metrics`, `assumptions_to_check` with fallback strategies, and `split_strategy`.

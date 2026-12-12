@@ -40,14 +40,15 @@ reliable-agentic-systems/
 │       │
 │       ├── catalogs/                           # Danh mục lựa chọn bán mở có phiên bản (Semi-Open Extensible Catalogs)
 │       │   ├── __init__.py                     # Export các danh mục và type alias chuẩn
-│       │   └── stage1_catalog.py               # Danh mục v1.0 cho Stage 1 (TaskType, ColumnRole, InferenceGoal, Deliverables, Constraints + lối thoát `other`)
+│       │   ├── stage1_catalog.py               # Danh mục v1.0 cho Stage 1 (TaskType, ColumnRole, InferenceGoal, Deliverables, Constraints + lối thoát `other`)
+│       │   └── stage2_catalog.py               # Danh mục v1.0 cho Stage 2 (SemanticRole, AnomalyType, RecommendedAction, ReadinessStatus + lối thoát `other`)
 │       │
 │       ├── schemas/                            # Hợp đồng lược đồ Pydantic v2 cho toàn bộ hiện vật trung gian & nhật ký vết
 │       │   ├── __init__.py                     # Export tập trung các model schema
 │       │   ├── trace.py                        # `RunManifest`, `TraceEvent`, `StageName` cho quản lý trạng thái và vết thực thi
 │       │   ├── stage0_schema.py                # `RawSchemaSnapshot`, `RawColumnInfo` cho Giai đoạn 0 (Nạp lược đồ thô)
 │       │   ├── stage1_task.py                  # `TaskSpec`, `ColumnRoleAssignment` cho Giai đoạn 1 (Định hình tác vụ theo danh mục bán mở v1.0)
-│       │   ├── stage2_profile.py               # `DeterministicProfile`, `DataProfile`, `DataWarning`, `SemanticColumnNote` cho Giai đoạn 2
+│       │   ├── stage2_profile.py               # `DeterministicProfile`, `DataProfile`, `DataWarning`, `SemanticColumnNote`, `StructuredAnomaly` cho Giai đoạn 2 (theo danh mục bán mở v1.0)
 │       │   ├── stage3_plan.py                  # `AnalysisPlan`, `PlanStep`, `AssumptionCheck`, `ReplanTrigger` cho Giai đoạn 3
 │       │   ├── stage4_prep.py                  # `PrepResult`, `PrepDiffSummary`, `SplitInfo`, `AttemptRecord` cho Giai đoạn 4
 │       │   ├── stage5_execution.py             # `ExecutionOutputs`, `MetricsLedger`, `MetricEntry` cho Giai đoạn 5

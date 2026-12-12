@@ -29,13 +29,17 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
   - Experimental A/B comparison across conversion & revenue → `task_type="hypothesis_testing"`, `converted` as `primary_outcome`, `revenue_usd` as `secondary_outcome`, `variant` as `treatment_or_group` (never put `revenue_usd` or `variant` into `predictor_or_covariate`).
   - Put IDs (`*_id`, `id`) only in `identifier`, never in `predictor_or_covariate`.
 
-### Stage 2: `DataProfileInput` (`rda submit-profile`)
-- **Fields:**
+### Stage 2: `DataProfileInput` (`rda describe-stage --stage 2` → `rda submit-profile`)
+- **Fields (Semi-Open Catalog `v1.0`):**
+  - `catalog_version`: `"1.0"` (defaults to `STAGE2_CATALOG_VERSION`)
   - `profiling_mode`: `"standardized_tool" | "ad_hoc_sandbox" | "hybrid"` (default `"standardized_tool"`)
-  - `semantic_annotations`: list of `{ "column": str, "semantic_role": ..., "notes": str }`
-    - Allowed `semantic_role`: `"id" | "target" | "continuous_feature" | "categorical_feature" | "ordinal_feature" | "datetime" | "potential_leakage" | "drop_candidate" | "other"`
-  - `identified_anomalies`: `list[str]`
-  - `readiness_status`: `"ready" | "ready_with_cleaning" | "blocked"`
+  - `semantic_annotations`: list of `{ "column": str, "semantic_role": ..., "justification": str | null, "notes": str }` (covering every raw column without duplicates)
+    - Allowed `semantic_role`: `"id" | "target" | "continuous_feature" | "categorical_feature" | "ordinal_feature" | "datetime" | "potential_leakage" | "drop_candidate" | "other"` (`justification` **required** if `"other"`)
+  - `structured_anomalies`: list of `{ "column": str | null, "anomaly_type": ..., "severity": "info" | "warning" | "high", "recommended_action": ..., "description": str, "justification": str | null }`
+    - Allowed `anomaly_type`: `"missing_values" | "duplicate_rows" | "constant_or_near_constant" | "skewness" | "outliers" | "zero_inflation" | "suspected_leakage" | "high_multicollinearity" | "scale_disparity" | "group_imbalance_srm" | "target_imbalance" | "type_or_format_mismatch" | "other"` (`justification` **required** if `"other"`)
+    - Allowed `recommended_action`: `"drop_column" | "drop_duplicates" | "impute" | "log_or_power_transform" | "winsorize_or_clip" | "robust_or_nonparametric" | "scale_features" | "encode_categorical" | "flag_leakage_exclude" | "reconcile_srm_or_reweight" | "stratify_or_rebalance" | "keep_and_document" | "block_and_escalate" | "other"` (`justification` **required** if `"other"`)
+  - `identified_anomalies`: `list[str]` (optional legacy summary strings)
+  - `readiness_status`: `"ready" | "ready_with_cleaning" | "blocked"` (`"blocked"` hard-stops `submit-plan`)
   - `readiness_summary`: `str` (required)
 
 ### Stage 3: `AnalysisPlan` & `ReplanTrigger` (`rda submit-plan` / `rda replan`)
