@@ -95,12 +95,41 @@ def _run_full_pipeline(
             "profiling_mode": "standardized_tool",
             "semantic_annotations": [
                 {"column": "customer_id", "semantic_role": "id", "notes": "ID only"},
+                {"column": "age", "semantic_role": "continuous_feature", "notes": "Customer age"},
+                {"column": "tenure_months", "semantic_role": "continuous_feature", "notes": "Account tenure"},
+                {"column": "contract_type", "semantic_role": "categorical_feature", "notes": "Contract tier"},
+                {"column": "monthly_spend", "semantic_role": "continuous_feature", "notes": "Monthly spend"},
+                {"column": "support_tickets", "semantic_role": "continuous_feature", "notes": "Support volume"},
+                {"column": "days_since_last_login", "semantic_role": "continuous_feature", "notes": "Recency"},
                 {
                     "column": "post_churn_survey_score",
                     "semantic_role": "potential_leakage",
                     "notes": "Post-event target leakage",
                 },
                 {"column": "churned", "semantic_role": "target", "notes": "Binary target"},
+            ],
+            "structured_anomalies": [
+                {
+                    "column": None,
+                    "anomaly_type": "duplicate_rows",
+                    "severity": "warning",
+                    "recommended_action": "drop_duplicates",
+                    "description": "12 exact duplicate rows",
+                },
+                {
+                    "column": "contract_type",
+                    "anomaly_type": "type_or_format_mismatch",
+                    "severity": "warning",
+                    "recommended_action": "encode_categorical",
+                    "description": "Dirty whitespace/casing in contract_type",
+                },
+                {
+                    "column": "post_churn_survey_score",
+                    "anomaly_type": "suspected_leakage",
+                    "severity": "high",
+                    "recommended_action": "flag_leakage_exclude",
+                    "description": "Post-churn survey score leaks target",
+                },
             ],
             "identified_anomalies": [
                 "12 exact duplicate rows",
@@ -716,3 +745,105 @@ def test_stage1_catalog_fields_compared_by_compare_runs(tmp_path: Path) -> None:
     assert s1["column_roles_jaccard"] == 1.0
     assert s1["deliverables_jaccard"] == 1.0
     assert s1["constraints_jaccard"] == 1.0
+
+
+def test_describe_stage2_catalog_and_compare_runs_stage2_metrics(tmp_path: Path) -> None:
+    res_desc = runner.invoke(app, ["describe-stage", "--stage", "2", "--json-out"])
+    assert res_desc.exit_code == 0, res_desc.output
+    desc_payload = json.loads(res_desc.output)
+    assert desc_payload["stage"] == 2
+    assert desc_payload["catalog_version"] == "1.0"
+    assert set(desc_payload["catalogs"].keys()) == {
+        "semantic_roles",
+        "anomaly_types",
+        "recommended_actions",
+        "readiness_statuses",
+    }
+
+    runs_dir = tmp_path / "runs"
+    ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
+    spec_file = _write_json(
+        tmp_path / "ab_spec.json",
+        {
+            "objective": "Compare conversion and revenue across pricing variants",
+            "task_type": "hypothesis_testing",
+            "inference_goal": "comparative_statistical",
+            "column_roles": [
+                {"column": "user_id", "role": "identifier"},
+                {"column": "variant", "role": "treatment_or_group"},
+                {"column": "device_type", "role": "predictor_or_covariate"},
+                {"column": "session_duration_sec", "role": "predictor_or_covariate"},
+                {"column": "converted", "role": "primary_outcome"},
+                {"column": "revenue_usd", "role": "secondary_outcome"},
+            ],
+            "required_deliverables": ["randomization_srm_check", "statistical_significance_test"],
+            "methodological_constraints": ["exclude_identifiers", "check_statistical_assumptions"],
+        },
+    )
+    prof_file = _write_json(
+        tmp_path / "ab_profile.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "user_id", "semantic_role": "id", "notes": "User identifier"},
+                {"column": "variant", "semantic_role": "categorical_feature", "notes": "Experiment arm"},
+                {"column": "device_type", "semantic_role": "categorical_feature", "notes": "Device segment"},
+                {"column": "session_duration_sec", "semantic_role": "continuous_feature", "notes": "Covariate"},
+                {"column": "converted", "semantic_role": "target", "notes": "Conversion indicator"},
+                {"column": "revenue_usd", "semantic_role": "continuous_feature", "notes": "Zero-inflated revenue"},
+            ],
+            "structured_anomalies": [
+                {
+                    "column": "revenue_usd",
+                    "anomaly_type": "zero_inflation",
+                    "severity": "warning",
+                    "recommended_action": "robust_or_nonparametric",
+                    "description": "High zero rate in revenue_usd",
+                }
+            ],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready for SRM and non-parametric revenue testing.",
+        },
+    )
+
+    for rid in ("s2_cat_1", "s2_cat_2"):
+        r0 = runner.invoke(
+            app,
+            [
+                "init-run",
+                "--dataset",
+                str(ab_csv),
+                "--query",
+                "Test AB stage 2 catalog",
+                "--run-id",
+                rid,
+                "--mode",
+                "autonomous",
+                "--runs-dir",
+                str(runs_dir),
+            ],
+        )
+        assert r0.exit_code == 0, r0.output
+        r1 = runner.invoke(
+            app,
+            ["submit-task-spec", "--run", rid, "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+        )
+        assert r1.exit_code == 0, r1.output
+        r2a = runner.invoke(app, ["profile-data", "--run", rid, "--runs-dir", str(runs_dir)])
+        assert r2a.exit_code == 0, r2a.output
+        r2b = runner.invoke(
+            app,
+            ["submit-profile", "--run", rid, "--input", str(prof_file), "--runs-dir", str(runs_dir)],
+        )
+        assert r2b.exit_code == 0, r2b.output
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "s2_cat_1", "s2_cat_2", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    cmp_json = json.loads(res_cmp.output)
+    s2 = cmp_json["stage2_profile"]
+    assert s2["semantic_role_jaccard"] == 1.0
+    assert s2["anomaly_types_jaccard"] == 1.0
+    assert s2["recommended_actions_jaccard"] == 1.0

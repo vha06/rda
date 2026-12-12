@@ -14,6 +14,10 @@ from rda.catalogs.stage1_catalog import (
     format_stage1_catalog_markdown,
     get_stage1_catalog_dict,
 )
+from rda.catalogs.stage2_catalog import (
+    format_stage2_catalog_markdown,
+    get_stage2_catalog_dict,
+)
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import DEFAULT_RUNS_DIR, RunManager, to_json_safe, utc_now_iso
 from rda.eval.comparator import compare_runs
@@ -183,18 +187,23 @@ def describe_stage(
     stage: int = typer.Option(
         1,
         "--stage",
-        help="Stage number to inspect semi-open catalog options for (currently supports stage 1)",
+        help="Stage number to inspect semi-open catalog options for (supports stage 1, 2)",
     ),
     json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
 ) -> None:
     """Display versioned semi-open catalog options and selection criteria for a stage."""
     try:
-        if stage != 1:
+        if stage == 1:
+            payload = get_stage1_catalog_dict()
+            text = format_stage1_catalog_markdown()
+        elif stage == 2:
+            payload = get_stage2_catalog_dict()
+            text = format_stage2_catalog_markdown()
+        else:
             raise ValueError(
-                f"No catalog registered for stage {stage}. Currently available: --stage 1."
+                f"No catalog registered for stage {stage}. Currently available: --stage 1, 2."
             )
-        payload = get_stage1_catalog_dict()
-        _emit(payload, json_out, [format_stage1_catalog_markdown()])
+        _emit(payload, json_out, [text])
     except Exception as exc:
         _fail("Failed to describe stage catalog", exc)
 
@@ -271,7 +280,9 @@ def profile_data(
         StageGatekeeper.require_stages(run_mgr, ["stage0_ingest", "stage1_task"])
         spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
         df = load_tabular_file(run_mgr.raw_dataset_path)
-        det_profile = compute_deterministic_profile(df, target_column=spec.target_column)
+        det_profile = compute_deterministic_profile(
+            df, target_column=spec.target_column, task_spec=spec
+        )
 
         _, det_hash = run_mgr.save_json("02_deterministic_profile.json", det_profile)
         run_mgr.append_trace(
@@ -360,11 +371,7 @@ def submit_profile(
         task_spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
         profile_in = DataProfileInput.model_validate(_load_json_arg(input_data))
 
-        StageGatekeeper.validate_columns_exist(
-            [n.column for n in profile_in.semantic_annotations],
-            raw_schema,
-            "semantic_annotations",
-        )
+        StageGatekeeper.validate_data_profile(profile_in, raw_schema)
 
         det_profile = None
         if run_mgr.artifact_exists("02_deterministic_profile.json"):
@@ -381,6 +388,9 @@ def submit_profile(
         if not p_res.ok:
             raise GatekeeperError(f"Policy rejected Stage 2 DataProfile: {p_res.errors}")
 
+        catalog_extensions_used = any(
+            w.startswith("CATALOG_EXTENSION_USED") for w in p_res.warnings
+        )
         _, prof_hash = run_mgr.save_json("02_data_profile.json", profile)
         run_mgr.mark_stage_completed("stage2_profile")
         run_mgr.append_trace(
@@ -393,20 +403,22 @@ def submit_profile(
                 artifact_path="02_data_profile.json",
                 artifact_sha256=prof_hash,
                 details={
+                    "catalog_version": profile.catalog_version,
                     "profiling_mode": profile.profiling_mode,
                     "readiness_status": profile.readiness_status,
+                    "structured_anomaly_count": len(profile.structured_anomalies),
+                    "catalog_extensions_used": catalog_extensions_used,
                     "policy_warnings": p_res.warnings,
                 },
             )
         )
         payload = {"data_profile": profile.model_dump(), "warnings": p_res.warnings}
-        _emit(
-            payload,
-            json_out,
-            [
-                f"[Stage 2] Saved 02_data_profile.json (mode={profile.profiling_mode}, readiness={profile.readiness_status})",
-            ],
-        )
+        summary_lines = [
+            f"[Stage 2] Saved 02_data_profile.json (catalog=v{profile.catalog_version}, mode={profile.profiling_mode}, readiness={profile.readiness_status}, anomalies={len(profile.structured_anomalies)})",
+        ]
+        for w in p_res.warnings:
+            summary_lines.append(f"  [Warning] {w}")
+        _emit(payload, json_out, summary_lines)
     except Exception as exc:
         _fail("Stage 2 submit-profile failed", exc)
 
@@ -424,6 +436,7 @@ def submit_plan(
         StageGatekeeper.require_stages(
             run_mgr, ["stage0_ingest", "stage1_task", "stage2_profile"]
         )
+        StageGatekeeper.require_data_ready(run_mgr)
         if run_mgr.manifest.plan_version >= 1:
             raise GatekeeperError(
                 "Plan v1 already exists. Use 'rda replan' for bounded plan revisions."

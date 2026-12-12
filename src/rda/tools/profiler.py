@@ -6,9 +6,10 @@ import math
 from typing import Any
 
 import pandas as pd
+from scipy.stats import chisquare
 
 from rda.core.state import to_json_safe
-from rda.schemas import ColumnStats, DataWarning, DeterministicProfile
+from rda.schemas import ColumnStats, DataWarning, DeterministicProfile, TaskSpec
 
 
 def _infer_column_kind(series: pd.Series) -> str:
@@ -39,6 +40,7 @@ def _safe_float(val: Any) -> float | None:
 def compute_deterministic_profile(
     df: pd.DataFrame,
     target_column: str | None = None,
+    task_spec: TaskSpec | None = None,
 ) -> DeterministicProfile:
     """Compute reproducible descriptive statistics, correlations, and readiness warnings."""
     n_rows = int(df.shape[0])
@@ -46,9 +48,25 @@ def compute_deterministic_profile(
     dup_count = int(df.duplicated().sum())
     dup_rate = round(dup_count / n_rows, 6) if n_rows > 0 else 0.0
 
+    effective_target = target_column
+    declared_ids: set[str] = set()
+    declared_groups: list[str] = []
+    if task_spec is not None:
+        if not effective_target:
+            effective_target = task_spec.target_column
+        declared_ids.update(task_spec.id_columns)
+        declared_groups.extend(task_spec.group_columns)
+        for cr in task_spec.column_roles:
+            if cr.role == "identifier":
+                declared_ids.add(cr.column)
+            elif cr.role == "treatment_or_group" and cr.column not in declared_groups:
+                declared_groups.append(cr.column)
+            elif cr.role == "primary_outcome" and not effective_target:
+                effective_target = cr.column
+
     columns: list[ColumnStats] = []
     warnings: list[DataWarning] = []
-    id_like_cols: set[str] = set()
+    id_like_cols: set[str] = set(declared_ids)
 
     if dup_count > 0:
         warnings.append(
@@ -126,17 +144,18 @@ def compute_deterministic_profile(
             and ((kind == "numeric" and is_int_like) or kind == "categorical")
         ) or (is_id_name and unique_rate >= 0.80):
             id_like_cols.add(col)
-            warnings.append(
-                DataWarning(
-                    code="POSSIBLE_ID_COLUMN",
-                    severity="warning",
-                    column=col,
-                    message=(
-                        f"Column '{col}' has very high uniqueness ({unique_rate:.1%}); "
-                        "check whether it is an identifier rather than an analytical feature."
-                    ),
+            if col not in declared_ids:
+                warnings.append(
+                    DataWarning(
+                        code="POSSIBLE_ID_COLUMN",
+                        severity="warning",
+                        column=col,
+                        message=(
+                            f"Column '{col}' has very high uniqueness ({unique_rate:.1%}); "
+                            "check whether it is an identifier rather than an analytical feature."
+                        ),
+                    )
                 )
-            )
 
         if kind == "numeric":
             clean = pd.to_numeric(series, errors="coerce").dropna()
@@ -149,6 +168,7 @@ def compute_deterministic_profile(
                 upper = q75 + 1.5 * iqr
                 outlier_count = int(((clean < lower) | (clean > upper)).sum()) if iqr > 0 else 0
                 skew_val = _safe_float(clean.skew()) if len(clean) >= 3 else None
+                zero_rate = round(int((clean == 0).sum()) / len(clean), 4)
 
                 stats_kwargs.update(
                     {
@@ -161,6 +181,7 @@ def compute_deterministic_profile(
                         "max": _safe_float(clean.max()),
                         "skewness": skew_val,
                         "iqr_outlier_count": outlier_count,
+                        "zero_rate": zero_rate,
                     }
                 )
 
@@ -181,6 +202,23 @@ def compute_deterministic_profile(
                                 severity="info" if outlier_count < 5 else "warning",
                                 column=col,
                                 message=f"Column '{col}' has {outlier_count} IQR outlier(s).",
+                            )
+                        )
+                    if (
+                        col != effective_target
+                        and zero_rate >= 0.30
+                        and len(clean) >= 10
+                        and clean.nunique() > 2
+                    ):
+                        warnings.append(
+                            DataWarning(
+                                code="ZERO_INFLATION",
+                                severity="warning",
+                                column=col,
+                                message=(
+                                    f"Numeric column '{col}' is zero-inflated "
+                                    f"(zero_rate={zero_rate:.1%})."
+                                ),
                             )
                         )
         elif kind in {"categorical", "boolean"}:
@@ -216,17 +254,74 @@ def compute_deterministic_profile(
             for j in range(i + 1, len(num_cols)):
                 r_val = corr_matrix.iloc[i, j]
                 if pd.notna(r_val) and abs(float(r_val)) >= 0.75:
+                    col_a = num_cols[i]
+                    col_b = num_cols[j]
+                    r_float = float(r_val)
                     high_correlations.append(
                         {
-                            "col_a": num_cols[i],
-                            "col_b": num_cols[j],
-                            "pearson_r": round(float(r_val), 4),
+                            "col_a": col_a,
+                            "col_b": col_b,
+                            "pearson_r": round(r_float, 4),
                         }
                     )
+                    if effective_target and (
+                        col_a == effective_target or col_b == effective_target
+                    ):
+                        if abs(r_float) >= 0.90:
+                            feat_col = col_b if col_a == effective_target else col_a
+                            warnings.append(
+                                DataWarning(
+                                    code="SUSPECTED_LEAKAGE_CORRELATION",
+                                    severity="high",
+                                    column=feat_col,
+                                    message=(
+                                        f"Feature '{feat_col}' has extreme correlation with target "
+                                        f"'{effective_target}' (r={r_float:.4f}); inspect for target leakage."
+                                    ),
+                                )
+                            )
+                    elif abs(r_float) >= 0.85:
+                        warnings.append(
+                            DataWarning(
+                                code="HIGH_MULTICOLLINEARITY",
+                                severity="warning",
+                                column=col_a,
+                                message=(
+                                    f"Numeric features '{col_a}' and '{col_b}' are strongly collinear "
+                                    f"(r={r_float:.4f})."
+                                ),
+                            )
+                        )
+
+    feat_stds = [
+        (c.name, c.std)
+        for c in columns
+        if c.inferred_kind == "numeric"
+        and c.name not in id_like_cols
+        and c.name != effective_target
+        and c.std is not None
+        and c.std > 0
+    ]
+    if len(feat_stds) >= 2:
+        min_col, min_std = min(feat_stds, key=lambda item: item[1])
+        max_col, max_std = max(feat_stds, key=lambda item: item[1])
+        if min_std > 0 and (max_std / min_std) >= 100.0:
+            ratio = max_std / min_std
+            warnings.append(
+                DataWarning(
+                    code="SCALE_DISPARITY",
+                    severity="warning",
+                    column=None,
+                    message=(
+                        f"Numeric feature scales span {ratio:.1f}x "
+                        f"('{max_col}' std={max_std:.3g} vs '{min_col}' std={min_std:.3g}); scaling may be required."
+                    ),
+                )
+            )
 
     target_balance: dict[str, Any] | None = None
-    if target_column and target_column in df.columns:
-        t_series = df[target_column].dropna()
+    if effective_target and effective_target in df.columns:
+        t_series = df[effective_target].dropna()
         if len(t_series) > 0:
             if t_series.nunique() <= 20 or not pd.api.types.is_numeric_dtype(t_series):
                 counts = t_series.astype(str).value_counts()
@@ -246,9 +341,9 @@ def compute_deterministic_profile(
                         DataWarning(
                             code="CLASS_IMBALANCE",
                             severity="warning",
-                            column=target_column,
+                            column=effective_target,
                             message=(
-                                f"Target column '{target_column}' is imbalanced "
+                                f"Target column '{effective_target}' is imbalanced "
                                 f"(minority class rate={minority_rate:.1%})."
                             ),
                         )
@@ -261,6 +356,42 @@ def compute_deterministic_profile(
                     "skewness": _safe_float(t_series.skew()),
                 }
 
+    group_balance: dict[str, Any] | None = None
+    for grp_col in declared_groups:
+        if grp_col not in df.columns:
+            continue
+        g_series = df[grp_col].dropna()
+        if len(g_series) == 0 or not (2 <= g_series.nunique() <= 20):
+            continue
+        g_counts = g_series.astype(str).value_counts()
+        g_total = int(g_counts.sum())
+        chi2_stat, p_val = chisquare(list(g_counts.values))
+        is_srm = bool(p_val < 0.001)
+        group_balance = {
+            "column": grp_col,
+            "total": g_total,
+            "groups": {
+                k: {"count": int(v), "rate": round(int(v) / g_total, 4)}
+                for k, v in g_counts.items()
+            },
+            "srm_chi2": round(float(chi2_stat), 4),
+            "srm_p_value": round(float(p_val), 6),
+            "is_srm_flagged": is_srm,
+        }
+        if is_srm:
+            warnings.append(
+                DataWarning(
+                    code="GROUP_IMBALANCE_SRM",
+                    severity="high",
+                    column=grp_col,
+                    message=(
+                        f"Group column '{grp_col}' shows significant sample ratio mismatch vs equal allocation "
+                        f"(chi2={chi2_stat:.2f}, p={p_val:.2e})."
+                    ),
+                )
+            )
+        break
+
     return DeterministicProfile(
         n_rows=n_rows,
         n_cols=n_cols,
@@ -269,5 +400,6 @@ def compute_deterministic_profile(
         columns=columns,
         high_correlations=to_json_safe(high_correlations),
         target_balance=to_json_safe(target_balance),
+        group_balance=to_json_safe(group_balance),
         warnings=warnings,
     )

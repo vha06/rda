@@ -11,12 +11,17 @@ from rda.schemas.stage1_task import (
     TaskType,
 )
 from rda.schemas.stage2_profile import (
+    AnomalyType,
     ColumnStats,
     DataProfile,
     DataProfileInput,
     DataWarning,
     DeterministicProfile,
+    ReadinessStatus,
+    RecommendedAction,
     SemanticColumnNote,
+    SemanticRole,
+    StructuredAnomaly,
 )
 from rda.schemas.stage3_plan import (
     AnalysisPlan,
@@ -41,6 +46,7 @@ from rda.schemas.trace import RunManifest, StageName, TraceEvent
 __all__ = [
     "AnalysisPlan",
     "AnalyticalClaim",
+    "AnomalyType",
     "AssumptionCheck",
     "AttemptRecord",
     "ColumnRole",
@@ -62,11 +68,15 @@ __all__ = [
     "PrepResult",
     "RawColumnInfo",
     "RawSchemaSnapshot",
+    "ReadinessStatus",
+    "RecommendedAction",
     "ReplanTrigger",
     "RunManifest",
     "SemanticColumnNote",
+    "SemanticRole",
     "SplitInfo",
     "StageName",
+    "StructuredAnomaly",
     "TaskSpec",
     "TaskType",
     "TraceEvent",

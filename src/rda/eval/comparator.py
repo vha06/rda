@@ -114,11 +114,31 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         {(n.get("column"), n.get("semantic_role")) for n in item.get("semantic_annotations", [])}
         for item in s2_items
     ]
+    anomaly_type_sets = [
+        {
+            (a.get("column"), a.get("anomaly_type"))
+            for a in item.get("structured_anomalies", [])
+            if a.get("anomaly_type")
+        }
+        for item in s2_items
+        if item.get("structured_anomalies")
+    ]
+    recommended_action_sets = [
+        {
+            (a.get("column"), a.get("recommended_action"))
+            for a in item.get("structured_anomalies", [])
+            if a.get("recommended_action")
+        }
+        for item in s2_items
+        if item.get("structured_anomalies")
+    ]
     stage2_summary = {
         "runs_present": len(s2_items),
         "profiling_modes": profiling_modes,
         "readiness_status_agreement": _exact_agreement_rate(readiness_statuses),
         "semantic_role_jaccard": _mean_pairwise_jaccard(semantic_sets),
+        "anomaly_types_jaccard": _mean_pairwise_jaccard(anomaly_type_sets),
+        "recommended_actions_jaccard": _mean_pairwise_jaccard(recommended_action_sets),
     }
 
     # Stage 3 comparison
@@ -255,6 +275,18 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         [
             f"| Stage 2 (Profile) | Readiness status agreement | `{stage2_summary['readiness_status_agreement']}` |",
             f"| Stage 2 (Profile) | Semantic role Jaccard | `{stage2_summary['semantic_role_jaccard']}` |",
+        ]
+    )
+    if stage2_summary["anomaly_types_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 2 (Profile) | Anomaly types Jaccard | `{stage2_summary['anomaly_types_jaccard']}` |"
+        )
+    if stage2_summary["recommended_actions_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 2 (Profile) | Recommended actions Jaccard | `{stage2_summary['recommended_actions_jaccard']}` |"
+        )
+    md_lines.extend(
+        [
             f"| Stage 3 (Plan) | Selected methods Jaccard | `{stage3_summary['selected_methods_jaccard']}` |",
             f"| Stage 3 (Plan) | Replan counts | `{stage3_summary['replan_counts']}` |",
             f"| Stage 4 (Prep) | Prepared shape agreement | `{stage4_summary['shape_agreement']}` |",

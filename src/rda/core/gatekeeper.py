@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections import deque
 
 from rda.core.state import RunManager
-from rda.schemas import AnalysisPlan, RawSchemaSnapshot, StageName, TaskSpec
+from rda.schemas import (
+    AnalysisPlan,
+    DataProfileInput,
+    RawSchemaSnapshot,
+    StageName,
+    TaskSpec,
+)
 
 
 class GatekeeperError(ValueError):
@@ -84,6 +90,45 @@ class StageGatekeeper:
             raise GatekeeperError(
                 f"Incomplete column_roles partition; unassigned raw column(s): {missing}. "
                 "Assign a role from the Stage 1 catalog to every column in 00_raw_schema.json."
+            )
+
+    @staticmethod
+    def validate_data_profile(
+        profile_in: DataProfileInput, raw_schema: RawSchemaSnapshot
+    ) -> None:
+        StageGatekeeper.validate_columns_exist(
+            [n.column for n in profile_in.semantic_annotations],
+            raw_schema,
+            "semantic_annotations",
+        )
+        seen_cols: set[str] = set()
+        dup_cols: list[str] = []
+        for note in profile_in.semantic_annotations:
+            if note.column in seen_cols:
+                dup_cols.append(note.column)
+            seen_cols.add(note.column)
+        if dup_cols:
+            raise GatekeeperError(
+                f"Duplicate column(s) in semantic_annotations: {dup_cols}."
+            )
+        anomaly_cols = [
+            a.column for a in profile_in.structured_anomalies if a.column is not None
+        ]
+        StageGatekeeper.validate_columns_exist(
+            anomaly_cols, raw_schema, "structured_anomalies"
+        )
+
+    @staticmethod
+    def require_data_ready(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_stages(run_mgr, ["stage2_profile"])
+        if not run_mgr.artifact_exists("02_data_profile.json"):
+            raise GatekeeperError("Stage 2 artifact '02_data_profile.json' is missing.")
+        profile = run_mgr.load_json("02_data_profile.json")
+        if profile.get("readiness_status") == "blocked":
+            raise GatekeeperError(
+                f"Stage gate blocked: Stage 2 DataProfile marked dataset as 'blocked' "
+                f"({profile.get('readiness_summary', '')}). Resolve blocking data issues "
+                "or update Stage 2 profile before planning Stage 3."
             )
 
     @staticmethod

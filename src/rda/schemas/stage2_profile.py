@@ -1,8 +1,18 @@
-"""Schemas for Stage 2 Data Inspection and Profiling."""
+"""Schemas for Stage 2 Data Inspection and Profiling backed by Stage 2 semi-open catalog."""
+
+from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from rda.catalogs.stage2_catalog import (
+    STAGE2_CATALOG_VERSION,
+    AnomalyType,
+    ReadinessStatus,
+    RecommendedAction,
+    SemanticRole,
+)
 
 
 class ColumnStats(BaseModel):
@@ -26,6 +36,7 @@ class ColumnStats(BaseModel):
     max: float | None = None
     skewness: float | None = None
     iqr_outlier_count: int | None = None
+    zero_rate: float | None = None
     top_values: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -52,6 +63,7 @@ class DeterministicProfile(BaseModel):
     columns: list[ColumnStats]
     high_correlations: list[dict[str, Any]] = Field(default_factory=list)
     target_balance: dict[str, Any] | None = None
+    group_balance: dict[str, Any] | None = None
     warnings: list[DataWarning] = Field(default_factory=list)
 
 
@@ -61,18 +73,42 @@ class SemanticColumnNote(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     column: str
-    semantic_role: Literal[
-        "id",
-        "target",
-        "continuous_feature",
-        "categorical_feature",
-        "ordinal_feature",
-        "datetime",
-        "potential_leakage",
-        "drop_candidate",
-        "other",
-    ]
+    semantic_role: SemanticRole
+    justification: str | None = None
     notes: str = ""
+
+    @model_validator(mode="after")
+    def _validate_other_justification(self) -> SemanticColumnNote:
+        if self.semantic_role == "other" and not (
+            self.justification and self.justification.strip()
+        ):
+            raise ValueError(
+                f"SemanticColumnNote for '{self.column}' with semantic_role='other' requires a non-empty justification."
+            )
+        return self
+
+
+class StructuredAnomaly(BaseModel):
+    """Structured Stage 2 anomaly finding and recommended remediation action."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str | None = None
+    anomaly_type: AnomalyType
+    severity: Literal["info", "warning", "high"] = "warning"
+    recommended_action: RecommendedAction
+    description: str = ""
+    justification: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_other_justification(self) -> StructuredAnomaly:
+        if (
+            self.anomaly_type == "other" or self.recommended_action == "other"
+        ) and not (self.justification and self.justification.strip()):
+            raise ValueError(
+                "StructuredAnomaly using 'other' for anomaly_type or recommended_action requires a non-empty justification."
+            )
+        return self
 
 
 class DataProfileInput(BaseModel):
@@ -80,14 +116,14 @@ class DataProfileInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    catalog_version: str = STAGE2_CATALOG_VERSION
     profiling_mode: Literal["standardized_tool", "ad_hoc_sandbox", "hybrid"] = (
         "standardized_tool"
     )
     semantic_annotations: list[SemanticColumnNote] = Field(default_factory=list)
+    structured_anomalies: list[StructuredAnomaly] = Field(default_factory=list)
     identified_anomalies: list[str] = Field(default_factory=list)
-    readiness_status: Literal["ready", "ready_with_cleaning", "blocked"] = (
-        "ready_with_cleaning"
-    )
+    readiness_status: ReadinessStatus = "ready_with_cleaning"
     readiness_summary: str
 
 

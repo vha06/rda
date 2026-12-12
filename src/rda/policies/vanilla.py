@@ -53,6 +53,79 @@ class VanillaPolicy(BasePolicy):
             warnings.append("Stage 1 submitted without explicit inference_goal.")
         return PolicyResult(ok=True, warnings=warnings)
 
+    def validate_stage2(
+        self,
+        profile: DataProfile,
+        task_spec: TaskSpec,
+        raw_schema: RawSchemaSnapshot,
+    ) -> PolicyResult:
+        warnings: list[str] = []
+        extensions: list[str] = []
+        other_roles = [
+            n.column for n in profile.semantic_annotations if n.semantic_role == "other"
+        ]
+        if other_roles:
+            extensions.append(f"semantic_role=other({other_roles})")
+        other_anoms = [
+            a.column or "<dataset>"
+            for a in profile.structured_anomalies
+            if a.anomaly_type == "other" or a.recommended_action == "other"
+        ]
+        if other_anoms:
+            extensions.append(f"structured_anomalies=other({other_anoms})")
+        if extensions:
+            warnings.append(
+                f"CATALOG_EXTENSION_USED: Stage 2 invoked semi-open extensions {extensions}."
+            )
+
+        annotated_cols = {n.column for n in profile.semantic_annotations}
+        missing_cols = [
+            c.name for c in raw_schema.columns if c.name not in annotated_cols
+        ]
+        if missing_cols:
+            warnings.append(
+                f"Stage 2 semantic_annotations omits raw column(s): {missing_cols}."
+            )
+
+        expected_semantic_map: dict[str, set[str]] = {
+            "identifier": {"id", "drop_candidate"},
+            "primary_outcome": {"target"},
+            "secondary_outcome": {"target", "continuous_feature", "categorical_feature", "ordinal_feature", "potential_leakage"},
+            "treatment_or_group": {"categorical_feature", "ordinal_feature"},
+            "time_index": {"datetime", "ordinal_feature", "continuous_feature"},
+            "excluded_or_suspected_leakage": {"potential_leakage", "drop_candidate", "id"},
+            "predictor_or_covariate": {
+                "continuous_feature",
+                "categorical_feature",
+                "ordinal_feature",
+                "datetime",
+                "potential_leakage",
+                "drop_candidate",
+                "other",
+            },
+        }
+        s1_roles = {r.column: r.role for r in task_spec.column_roles}
+        for note in profile.semantic_annotations:
+            s1_role = s1_roles.get(note.column)
+            if s1_role and s1_role in expected_semantic_map:
+                if note.semantic_role not in expected_semantic_map[s1_role]:
+                    warnings.append(
+                        f"STAGE1_STAGE2_ROLE_SHIFT: Column '{note.column}' shifted from "
+                        f"Stage 1 role '{s1_role}' to Stage 2 semantic_role '{note.semantic_role}'."
+                    )
+
+        if profile.deterministic_profile is not None:
+            high_warnings = [
+                w for w in profile.deterministic_profile.warnings if w.severity == "high"
+            ]
+            if high_warnings and not profile.structured_anomalies:
+                warnings.append(
+                    "Stage 2 deterministic profile reported high-severity warning(s), "
+                    "but structured_anomalies is empty."
+                )
+
+        return PolicyResult(ok=True, warnings=warnings)
+
     def validate_stage3(
         self, plan: AnalysisPlan, profile: DataProfile, task_spec: TaskSpec
     ) -> PolicyResult:

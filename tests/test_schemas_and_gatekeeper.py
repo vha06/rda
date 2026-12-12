@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from rda.catalogs import STAGE1_CATALOG_VERSION
+from rda.catalogs import STAGE1_CATALOG_VERSION, STAGE2_CATALOG_VERSION
 from rda.cli import app
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import RunManager
@@ -15,8 +15,12 @@ from rda.policies import VanillaPolicy
 from rda.schemas import (
     AnalysisPlan,
     ColumnRoleAssignment,
+    DataProfile,
+    DataProfileInput,
     PlanStep,
     RawSchemaSnapshot,
+    SemanticColumnNote,
+    StructuredAnomaly,
     TaskSpec,
 )
 from rda.tools.ingestion import extract_raw_schema
@@ -267,3 +271,116 @@ def test_stage1_semi_open_escape_hatch_validation_and_warning(tmp_path: Path) ->
     p_res = VanillaPolicy().validate_stage1(valid_ext_spec, raw_schema)
     assert p_res.ok is True
     assert any("CATALOG_EXTENSION_USED" in w for w in p_res.warnings)
+
+
+def test_stage2_catalog_validation_escape_hatch_role_shift_and_blocked_gate(
+    tmp_path: Path,
+) -> None:
+    mgr, raw_schema = _init_test_run(tmp_path, "stage2_gk_run")
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        SemanticColumnNote(column="age", semantic_role="other")
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        StructuredAnomaly(
+            column="age",
+            anomaly_type="other",
+            recommended_action="keep_and_document",
+        )
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        StructuredAnomaly(
+            column="age",
+            anomaly_type="skewness",
+            recommended_action="other",
+        )
+
+    dup_profile = DataProfileInput(
+        semantic_annotations=[
+            SemanticColumnNote(column="age", semantic_role="continuous_feature"),
+            SemanticColumnNote(column="age", semantic_role="ordinal_feature"),
+        ],
+        readiness_summary="Duplicate test",
+    )
+    with pytest.raises(GatekeeperError, match="Duplicate column"):
+        StageGatekeeper.validate_data_profile(dup_profile, raw_schema)
+
+    bad_anom_col = DataProfileInput(
+        semantic_annotations=[
+            SemanticColumnNote(column=c.name, semantic_role="continuous_feature")
+            for c in raw_schema.columns
+        ],
+        structured_anomalies=[
+            StructuredAnomaly(
+                column="nonexistent_col",
+                anomaly_type="outliers",
+                recommended_action="winsorize_or_clip",
+            )
+        ],
+        readiness_summary="Bad anomaly column test",
+    )
+    with pytest.raises(GatekeeperError, match="Unknown column"):
+        StageGatekeeper.validate_data_profile(bad_anom_col, raw_schema)
+
+    # Role shift + justified catalog extension + blocked gatekeeper check
+    spec = TaskSpec(
+        objective="Role shift & blocked gate check",
+        task_type="classification",
+        column_roles=[
+            ColumnRoleAssignment(column="customer_id", role="identifier"),
+            ColumnRoleAssignment(column="churned", role="primary_outcome"),
+            ColumnRoleAssignment(column="age", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="tenure_months", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="contract_type", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="monthly_spend", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="support_tickets", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="days_since_last_login", role="predictor_or_covariate"),
+            ColumnRoleAssignment(column="post_churn_survey_score", role="excluded_or_suspected_leakage"),
+        ],
+        target_column="churned",
+        required_deliverables=["heldout_test_evaluation"],
+    )
+    mgr.save_json("01_task_spec.json", spec)
+    mgr.mark_stage_completed("stage1_task")
+
+    blocked_profile = DataProfile(
+        catalog_version=STAGE2_CATALOG_VERSION,
+        semantic_annotations=[
+            # Deliberate Stage 1 -> Stage 2 shift: customer_id was identifier, marked continuous_feature
+            SemanticColumnNote(column="customer_id", semantic_role="continuous_feature"),
+            SemanticColumnNote(
+                column="age",
+                semantic_role="other",
+                justification="Domain age bucket representation",
+            ),
+            SemanticColumnNote(column="tenure_months", semantic_role="continuous_feature"),
+            SemanticColumnNote(column="contract_type", semantic_role="categorical_feature"),
+            SemanticColumnNote(column="monthly_spend", semantic_role="continuous_feature"),
+            SemanticColumnNote(column="support_tickets", semantic_role="continuous_feature"),
+            SemanticColumnNote(column="days_since_last_login", semantic_role="continuous_feature"),
+            SemanticColumnNote(column="post_churn_survey_score", semantic_role="potential_leakage"),
+            SemanticColumnNote(column="churned", semantic_role="target"),
+        ],
+        structured_anomalies=[
+            StructuredAnomaly(
+                column="age",
+                anomaly_type="other",
+                severity="high",
+                recommended_action="block_and_escalate",
+                description="Corrupted age coding",
+                justification="Negative age sentinel requires user review",
+            )
+        ],
+        readiness_status="blocked",
+        readiness_summary="Critical corruption requires user resolution before planning.",
+    )
+    StageGatekeeper.validate_data_profile(blocked_profile, raw_schema)
+    p_res = VanillaPolicy().validate_stage2(blocked_profile, spec, raw_schema)
+    assert p_res.ok is True
+    assert any("CATALOG_EXTENSION_USED" in w for w in p_res.warnings)
+    assert any("STAGE1_STAGE2_ROLE_SHIFT" in w for w in p_res.warnings)
+
+    mgr.save_json("02_data_profile.json", blocked_profile)
+    mgr.mark_stage_completed("stage2_profile")
+    with pytest.raises(GatekeeperError, match="marked dataset as 'blocked'"):
+        StageGatekeeper.require_data_ready(mgr)
