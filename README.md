@@ -98,7 +98,7 @@ pytest -v
 
 ## Using with AI Agents
 
-1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-analysis/SKILL.md`](.agents/skills/reliable-data-analysis/SKILL.md) so the Agent follows the 6-stage protocol and CLI contracts.
+1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) so the Agent follows the 6-stage protocol and CLI contracts.
 2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
    - `load_raw_dataframe()`, `save_prepared_dataframe()`, `save_train_test()`
    - `load_prepared_data()`, `record_metric()`, `record_table()`, `load_run_context()`
@@ -121,7 +121,7 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Formal 6-stage specification, artifact contracts, retry vs. bounded replan semantics, and `PolicyHook` extension points
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Detailed directory tree and file-by-file reference
-- [`.agents/skills/reliable-data-analysis/SKILL.md`](.agents/skills/reliable-data-analysis/SKILL.md) — Agent operating instructions for `rda`
+- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) for `rda`
 - `src/rda/` — Core package (`cli.py`, `runtime.py`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Automated unit and end-to-end integration tests
 

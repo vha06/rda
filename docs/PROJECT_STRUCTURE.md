@@ -15,8 +15,8 @@ reliable-agentic-systems/
 │
 ├── .agents/
 │   └── skills/
-│       └── reliable-data-analysis/
-│           └── SKILL.md                        # Agent Skill hướng dẫn tác tử thao tác đúng luồng 6 giai đoạn với CLI `rda`
+│       └── reliable-data-agent/
+│           └── SKILL.md                        # Agent Skill (`/rda`) hướng dẫn tác tử thao tác đúng luồng 6 giai đoạn với CLI `rda`
 │
 ├── docs/
 │   ├── PROJECT_STRUCTURE.md                    # Tài liệu cấu trúc thư mục & ghi chú chức năng từng thành phần (tệp này)

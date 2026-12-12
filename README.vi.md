@@ -98,7 +98,7 @@ pytest -v
 
 ## Sử dụng cùng AI Agent
 
-1. Nạp hoặc tham chiếu Agent Skill tại [`.agents/skills/reliable-data-analysis/SKILL.md`](.agents/skills/reliable-data-analysis/SKILL.md) để Agent làm việc đúng quy trình 6 giai đoạn và hợp đồng CLI `rda`.
+1. Nạp hoặc tham chiếu Agent Skill tại [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (hoặc gõ lệnh `/rda` trong khung chat) để Agent làm việc đúng quy trình 6 giai đoạn và hợp đồng CLI `rda`.
 2. Trong các script GĐ4 & GĐ5, sử dụng các helper từ [`src/rda/runtime.py`](src/rda/runtime.py):
    - `load_raw_dataframe()`, `save_prepared_dataframe()`, `save_train_test()`
    - `load_prepared_data()`, `record_metric()`, `record_table()`, `load_run_context()`
@@ -121,7 +121,7 @@ pytest -v
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Đặc tả chuẩn luồng 6 giai đoạn, hợp đồng hiện vật, phân biệt *local retry* vs. *bounded replan* và điểm mở rộng `PolicyHooks`
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Cây thư mục chi tiết kèm ghi chú chức năng từng thư mục và tập tin
-- [`.agents/skills/reliable-data-analysis/SKILL.md`](.agents/skills/reliable-data-analysis/SKILL.md) — Hướng dẫn vận hành chuẩn cho Agent khi dùng `rda`
+- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Hướng dẫn vận hành chuẩn (lệnh `/rda`) cho Agent khi dùng `rda`
 - `src/rda/` — Mã nguồn chính (`cli.py`, `runtime.py`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Bộ kiểm thử tự động (`pytest`)
 

@@ -1,5 +1,5 @@
 ---
-name: reliable-data-analysis
+name: rda
 description: Run an end-to-end 6-stage Reliable Data-Agent (RDA) tabular data analysis and mining workflow using the rda CLI toolset with artifact contracts, sandboxed execution, and audit traces.
 ---
 
