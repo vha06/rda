@@ -22,7 +22,7 @@ Nguyên lý cốt lõi của `rda` là **tách bạch phần suy luận ngữ ng
        │
        ▼
 (3) Analytical Planning      ──► 03_plan_v{k}.json (DAG các bước, kiểm tra giả định, split_strategy)
-       │         ▲
+       │         ▲                 └─► [Interactive Gate: `rda approve-plan` chốt với người dùng]
        ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, tối đa max_replans)
 (4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
        │                         (local code retry tách biệt khỏi replan)
@@ -41,24 +41,31 @@ Nguyên lý cốt lõi của `rda` là **tách bạch phần suy luận ngữ ng
 
 | Giai đoạn | Lệnh CLI `rda` | Hiện vật đầu ra | Kiểm soát của `StageGatekeeper` |
 | :--- | :--- | :--- | :--- |
-| **0. Ingestion** | `init-run` | `00_raw_schema.json`, `manifest.json` | Tạo thư mục cô lập theo `run_id`, sao chép dữ liệu gốc & tính `sha256`. |
+| **0. Ingestion** | `init-run` | `00_raw_schema.json`, `manifest.json` | Tạo thư mục cô lập theo `run_id`, ghi nhận `--mode` (`interactive` / `autonomous`), sao chép dữ liệu gốc & tính `sha256`. |
 | **1. Task Formulation** | `submit-task-spec` | `01_task_spec.json` | Kiểm tra mọi tên cột trong `target_column`, `feature_columns`, `group_columns`, `id_columns` đều **tồn tại thật** trong `00_raw_schema.json`. |
 | **2. Data Profiling** | `profile-data` / `exec-inspect` + `submit-profile` | `02_deterministic_profile.json`, `02_data_profile.json` | Hỗ trợ 2 chế độ cho đối chứng: `standardized_tool` (`profile-data`) và `ad_hoc_sandbox` (`exec-inspect`); xác minh tên cột trong `semantic_annotations`. |
-| **3. Analytical Planning** | `submit-plan` / `replan` | `03_plan_v1.json`, `03_replan_trigger_v{k}.json` | Yêu cầu hoàn thành GĐ0–GĐ2; kiểm tra DAG hợp lệ không chu trình (Kahn's topological sort); giới hạn cứng số lần `replan <= max_replans`. |
-| **4. Data Preparation** | `exec-prep` | `04_prep_result.json`, `workspace/prep_v{n}.py`, `prepared_data/` | Yêu cầu hoàn thành GĐ3; chạy sandbox cô lập; xóa sạch `prepared_data/` cũ trước khi chạy mới; tính tự động `PrepDiffSummary` và `SplitInfo`. |
+| **3. Analytical Planning** | `submit-plan` / `replan` / `approve-plan` | `03_plan_v1.json`, `03_replan_trigger_v{k}.json` | Yêu cầu hoàn thành GĐ0–GĐ2; kiểm tra DAG hợp lệ không chu trình; giới hạn `replan <= max_replans`; ở chế độ `interactive`, bắt buộc `approve-plan` trước GĐ4. |
+| **4. Data Preparation** | `exec-prep` | `04_prep_result.json`, `workspace/prep_v{n}.py`, `prepared_data/` | Yêu cầu hoàn thành GĐ3 (và đã `approve-plan` nếu ở `interactive`); chạy sandbox cô lập; xóa sạch `prepared_data/` cũ; tính `PrepDiffSummary` và `SplitInfo`. |
 | **5. Execution & Mining** | `exec-analysis` | `05_execution_outputs.json`, `workspace/analysis_v{n}.py`, `metrics_ledger.json`, `artifacts/` | Yêu cầu GĐ4 `status == "success"` và khớp đúng `plan_version` hiện hành; thu `metrics_ledger.json` & hash toàn bộ artifacts. |
 | **6. Insight Synthesis** | `submit-report` | `06_final_report.json`, `06_final_report.md` | Yêu cầu GĐ5 `status == "success"` khớp `plan_version`; đối soát mọi `evidence_keys` trong `claims` với `metrics_ledger.json` để sinh `evidence_audit`. |
 
 ---
 
-## 3. Phân biệt Local Code Retry và Bounded Re-plan
+## 3. Chế độ vận hành & Cổng chốt kế hoạch (Interactive vs. Autonomous)
 
-- **Local Code Retry (trong GĐ4 hoặc GĐ5):** Khi script gặp lỗi cú pháp, thiếu thư viện, hoặc sai tên biến lúc thực thi, Agent sửa script và chạy lại `rda exec-prep` hoặc `rda exec-analysis`. Toàn bộ lịch sử lần thử được lưu trong `attempts[]`, **không** làm tăng `replan_count` và **không** thay đổi `AnalysisPlan`.
-- **Bounded Re-plan (`rda replan`, từ GĐ4 hoặc GĐ5 quay về GĐ3):** Chỉ kích hoạt khi phát hiện vi phạm giả định thống kê, bất khả thi về dữ liệu hoặc lỗi phương pháp luận cần đổi chiến lược. Lệnh `replan` bắt buộc ghi `ReplanTrigger` (nêu nguồn gốc, phân loại lý do, bằng chứng), tăng `plan_version`, **vô hiệu hóa trạng thái hoàn thành của GĐ4–GĐ6** để buộc thực thi lại từ đầu theo kế hoạch mới, và bị chặn cứng nếu vượt quá `max_replans`.
+- **Chế độ tương tác (`--mode interactive`, mặc định):** Phù hợp khi con người và Agent phối hợp làm việc (cấp tự chủ L2–L3). Sau khi hoàn thành GĐ0–GĐ3 (`submit-plan` hoặc `replan`), `StageGatekeeper` **chặn `exec-prep`** cho tới khi Agent trình bày `TaskSpec`, `DataProfile`, `AnalysisPlan` để người dùng xác nhận và ghi nhận qua `rda approve-plan --run <run_id>`.
+- **Chế độ tự chủ (`--mode autonomous`):** Dùng khi chạy benchmark đo độ nhất quán qua nhiều lượt độc lập (`pass^k` / `rda compare-runs`) không có con người can thiệp giữa chừng.
 
 ---
 
-## 4. Điểm mở rộng cho 4 chiều độ tin cậy (Phase 2+)
+## 4. Phân biệt Local Code Retry và Bounded Re-plan
+
+- **Local Code Retry (trong GĐ4 hoặc GĐ5):** Khi script gặp lỗi cú pháp, thiếu thư viện, hoặc sai tên biến lúc thực thi, Agent sửa script và chạy lại `rda exec-prep` hoặc `rda exec-analysis`. Toàn bộ lịch sử lần thử được lưu trong `attempts[]`, **không** làm tăng `replan_count` và **không** thay đổi `AnalysisPlan`.
+- **Bounded Re-plan (`rda replan`, từ GĐ4 hoặc GĐ5 quay về GĐ3):** Chỉ kích hoạt khi phát hiện vi phạm giả định thống kê, bất khả thi về dữ liệu hoặc lỗi phương pháp luận cần đổi chiến lược. Lệnh `replan` bắt buộc ghi `ReplanTrigger` (nêu nguồn gốc, phân loại lý do, bằng chứng), tăng `plan_version`, **vô hiệu hóa trạng thái hoàn thành của GĐ4–GĐ6** (và yêu cầu chốt lại qua `approve-plan` nếu ở chế độ `interactive`) để buộc thực thi lại từ đầu theo kế hoạch mới, và bị chặn cứng nếu vượt quá `max_replans`.
+
+---
+
+## 5. Điểm mở rộng cho 4 chiều độ tin cậy (Phase 2+)
 
 Lớp `src/rda/policies/` cung cấp các hook `validate_stage1` … `validate_stage6` cho phép bật/tắt chính sách qua tham số `--policy` mà không sửa luồng lõi:
 

@@ -24,7 +24,7 @@
        │
        ▼
 (3) Analytical Planning      ──► 03_plan_v{k}.json (DAG không chu trình, giả định, split_strategy)
-       │         ▲
+       │         ▲                 └─► [Interactive Gate: `rda approve-plan` chốt với người dùng]
        ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, giới hạn bởi max_replans)
 (4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
        │                         (local code retry tách biệt khỏi replan)
@@ -36,7 +36,7 @@
 ```
 
 ### Các cơ chế bảo vệ cốt lõi
-- **`StageGatekeeper`**: Chặn nhảy cóc giai đoạn, xác minh cột được nêu đều tồn tại trong dữ liệu thật, kiểm tra `AnalysisPlan` là DAG không chu trình và giới hạn cứng `max_replans`.
+- **`StageGatekeeper`**: Chặn nhảy cóc giai đoạn, xác minh cột được nêu đều tồn tại trong dữ liệu thật, kiểm tra `AnalysisPlan` là DAG không chu trình, khóa duyệt kế hoạch với người dùng ở chế độ `interactive` và giới hạn cứng `max_replans`.
 - **`SandboxExecutor`**: Chạy script tiền xử lý và phân tích do Agent viết trong tiến trình tách biệt với cấu hình UTF-8 và timeout.
 - **`RunManager` & `trace.jsonl`**: Lưu toàn bộ hiện vật từng giai đoạn, bản chụp script, mã băm SHA-256 và lịch sử các lần chạy vào `runs/<run_id>/`.
 - **Lớp chính sách cắm/rút (`PolicyHooks`)**: Hiện có `VanillaPolicy` (nền Phase 1) và các điểm móc kiểm tra (`validate_stage1`–`validate_stage6`) sẵn sàng cho các chính sách độ tin cậy ở Phase 2+.
@@ -76,17 +76,18 @@ pytest -v
 
 ---
 
-## Danh sách 12 lệnh CLI `rda`
+## Danh sách 13 lệnh CLI `rda`
 
 | Giai đoạn | Lệnh | Chức năng |
 | :--- | :--- | :--- |
-| **0** | `rda init-run` | Khởi tạo `runs/<run_id>/`, băm SHA-256 dữ liệu gốc và xuất `00_raw_schema.json` |
-| **—** | `rda status` | Xem `manifest.json`, các giai đoạn đã xong, phiên bản plan và số lần retry/replan |
+| **0** | `rda init-run` | Khởi tạo `runs/<run_id>/`, chọn `--mode interactive\|autonomous`, băm SHA-256 và xuất `00_raw_schema.json` |
+| **—** | `rda status` | Xem `manifest.json`, các giai đoạn đã xong, phiên bản plan/duyệt và số lần retry/replan |
 | **1** | `rda submit-task-spec` | Kiểm định và lưu `01_task_spec.json` (xác minh cột tồn tại thật) |
 | **2** | `rda profile-data` | Tính `02_deterministic_profile.json` cùng các cảnh báo chất lượng dữ liệu tự động |
 | **2** | `rda exec-inspect` | Chạy script khảo sát tự do trong sandbox (phục vụ chế độ đối chứng baseline) |
 | **2** | `rda submit-profile` | Lưu chú giải ngữ nghĩa và trạng thái sẵn sàng dữ liệu (`02_data_profile.json`) |
 | **3** | `rda submit-plan` | Kiểm tra DAG hợp lệ và lưu kế hoạch ban đầu `03_plan_v1.json` |
+| **3** | `rda approve-plan` | Ghi nhận sự xác nhận của người dùng cho kế hoạch hiện hành trước GĐ4 ở chế độ `interactive` |
 | **3** | `rda replan` | Ghi nhận `ReplanTrigger`, tăng phiên bản plan và vô hiệu hóa trạng thái GĐ4–6 |
 | **4** | `rda exec-prep` | Chạy script tiền xử lý trong sandbox, tự động tính `PrepDiffSummary` & `SplitInfo` |
 | **5** | `rda exec-analysis` | Chạy script phân tích/khai phá trong sandbox, thu `metrics_ledger.json` & artifacts |

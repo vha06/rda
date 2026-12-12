@@ -7,12 +7,37 @@ description: Run an end-to-end 6-stage Reliable Data-Agent (RDA) tabular data an
 
 Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing or mining a tabular dataset with the `rda` CLI toolset. **Never skip stages or fabricate numbers in Stage 6.**
 
+## Execution Modes & Human-in-the-Loop Approval Gate
+
+`rda` supports two execution modes configured at `rda init-run --mode <mode>`:
+
+1. **Interactive / Co-pilot Mode (`--mode interactive`, DEFAULT when working with a user):**
+   - Run **Stage 0 → Stage 1 → Stage 2 → Stage 3 (`rda submit-plan`)**, then **STOP before Stage 4 (`rda exec-prep`)**.
+   - Present a clear, concise summary to the user covering:
+     1. **`TaskSpec` (Stage 1):** Objective, task type, target/feature/ID columns, hypotheses, completion criteria.
+     2. **`DataProfile` (Stage 2):** Readiness status, key warnings/traps discovered (missingness, duplicates, ID columns, outliers, dirty strings, potential leakage).
+     3. **`AnalysisPlan` (Stage 3):** Proposed DAG steps, preprocessing/imputation/split strategy, selected methods/models, assumptions to check, and evaluation metrics.
+   - Ask the user to confirm or request adjustments.
+   - **NEVER run `rda approve-plan` on your own without explicit user confirmation.** `StageGatekeeper` hard-blocks `rda exec-prep` in `interactive` mode until `rda approve-plan` is recorded for the active `plan_version`.
+   - If the user requests changes before execution, incorporate them into `03_plan_v1.json` (or via `rda replan` if already submitted) and confirm again.
+   - **On `rda replan` (from Stage 4/5 back to Stage 3):** In `interactive` mode, `replan` resets approval — present the `ReplanTrigger` evidence and revised `AnalysisPlan` (`v2+`) to the user and obtain explicit confirmation before running `rda approve-plan` and resuming Stage 4.
+
+2. **Autonomous / Benchmark Mode (`--mode autonomous`):**
+   - Use **ONLY** when the user explicitly requests autonomous execution or multi-run consistency benchmarking (`pass^k` / `rda compare-runs`) without human intervention.
+   - Runs Stage 0 → Stage 6 end-to-end without pausing at the Stage 3 approval gate.
+
+---
+
 ## Stage Overview & CLI Contracts
 
 1. **Stage 0 — Deterministic Ingestion (`rda init-run`)**
    - Always start here to create an isolated `runs/<run_id>/` workspace, hash the raw dataset, and inspect `00_raw_schema.json` (real column names, dtypes, and 5 sample rows).
    ```bash
-   rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla
+   # Interactive default (requires user plan approval before Stage 4):
+   rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode interactive
+
+   # Autonomous benchmark mode (only when explicitly requested):
+   rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode autonomous
    ```
 
 2. **Stage 1 — Task Formulation (`rda submit-task-spec`)**
@@ -55,7 +80,7 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
    rda submit-profile --run <run_id> --input profile_input.json
    ```
 
-4. **Stage 3 — Analytical Planning (`rda submit-plan` / `rda replan`)**
+4. **Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` -> user confirmation -> `rda approve-plan`)**
    - Decompose the workflow into a valid **DAG** (`steps` with `step_id`, `stage_target`, `method`, `parameters`, `depends_on`), explicit `assumptions_to_check`, `evaluation_metrics`, and `split_strategy` (mandatory for supervised tasks).
    ```json
    {
@@ -76,6 +101,10 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
    ```bash
    rda submit-plan --run <run_id> --input plan.json
    ```
+   - **In `interactive` mode (default):** Present `TaskSpec` + `DataProfile` + `AnalysisPlan` to the user and **wait for confirmation**. Once the user approves, run:
+   ```bash
+   rda approve-plan --run <run_id> --note "User confirmed plan v1"
+   ```
 
 5. **Stage 4 — Data Preparation (`rda exec-prep`)**
    - Write a Python script using `rda.runtime`:
@@ -87,7 +116,7 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
    ```
    - **Local code retry vs. Bounded Re-plan:**
      - If `prep.py` fails due to a syntax/runtime bug, fix `prep.py` and re-run `rda exec-prep` (local retry).
-     - If you discover a methodological/data-assumption failure requiring a plan change, call `rda replan --run <run_id> --trigger trigger.json --input plan_v2.json` and then re-run `rda exec-prep`.
+     - If you discover a methodological/data-assumption failure requiring a plan change, call `rda replan --run <run_id> --trigger trigger.json --input plan_v2.json`. In `interactive` mode, obtain user confirmation and run `rda approve-plan` for `v2` before re-running `rda exec-prep`.
 
 6. **Stage 5 — Core Execution & Mining (`rda exec-analysis`)**
    - Write an analysis script using `rda.runtime`:
@@ -97,7 +126,7 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
    ```bash
    rda exec-analysis --run <run_id> --script analysis.py
    ```
-   - If statistical assumptions fail during Stage 5 (e.g., severe non-normality invalidates a parametric test), use `rda replan` with `source_stage: "stage5_execution"` and re-run Stage 4 & 5.
+   - If statistical assumptions fail during Stage 5 (e.g., severe non-normality invalidates a parametric test), use `rda replan` with `source_stage: "stage5_execution"` (and `rda approve-plan` in `interactive` mode) before re-running Stage 4 & 5.
 
 7. **Stage 6 — Insight Synthesis (`rda submit-report`)**
    - Synthesize `ExecutionOutputs` into structured claims, **explicitly referencing metric keys** from `metrics_ledger.json` in `evidence_keys` and `cited_values`, plus honest `limitations`.
@@ -124,7 +153,7 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
    ```
 
 ## Cross-Run Consistency Inspection
-After running $k$ independent sessions on the same query/dataset (`run_1 ... run_k`), inspect stage-by-stage variance with:
+After running $k$ independent sessions in `--mode autonomous` on the same query/dataset (`run_1 ... run_k`), inspect stage-by-stage variance with:
 ```bash
 rda compare-runs run_1 run_2 run_3 --output comparison.md
 ```

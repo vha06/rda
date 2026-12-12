@@ -24,7 +24,7 @@
        │
        ▼
 (3) Analytical Planning      ──► 03_plan_v{k}.json (acyclic DAG, assumptions, split_strategy)
-       │         ▲
+       │         ▲                 └─► [Interactive Gate: `rda approve-plan` with user confirmation]
        ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, capped by max_replans)
 (4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
        │                         (local code retries tracked separately from replan)
@@ -36,7 +36,7 @@
 ```
 
 ### Core Safeguards
-- **`StageGatekeeper`**: Enforces sequential stage completion, verifies referenced columns exist in raw data, validates `AnalysisPlan` as an acyclic DAG, and enforces `max_replans`.
+- **`StageGatekeeper`**: Enforces sequential stage completion, verifies referenced columns exist in raw data, validates `AnalysisPlan` as an acyclic DAG, enforces user plan approval in `interactive` mode, and caps `max_replans`.
 - **`SandboxExecutor`**: Runs Agent-authored preparation and analysis scripts in isolated subprocesses with UTF-8 stdio and timeouts.
 - **`RunManager` & `trace.jsonl`**: Persists every stage artifact, script snapshot, SHA-256 hash, and execution attempt inside `runs/<run_id>/`.
 - **Pluggable `PolicyHooks`**: Currently ships with `VanillaPolicy` (Phase 1 baseline) and provides stage validation hooks (`validate_stage1`–`validate_stage6`) for Phase 2+ reliability policies.
@@ -80,13 +80,14 @@ pytest -v
 
 | Stage | Command | Purpose |
 | :--- | :--- | :--- |
-| **0** | `rda init-run` | Create isolated `runs/<run_id>/`, hash raw CSV/Parquet, extract `00_raw_schema.json` |
-| **—** | `rda status` | Inspect `manifest.json`, completed stages, plan version, and retry/replan counts |
+| **0** | `rda init-run` | Create isolated `runs/<run_id>/`, set `--mode interactive\|autonomous`, hash raw data, extract `00_raw_schema.json` |
+| **—** | `rda status` | Inspect `manifest.json`, completed stages, plan/approval version, and retry/replan counts |
 | **1** | `rda submit-task-spec` | Validate and save `01_task_spec.json` (checks column existence) |
 | **2** | `rda profile-data` | Compute deterministic `02_deterministic_profile.json` with automated readiness warnings |
 | **2** | `rda exec-inspect` | Run ad-hoc Stage 2 inspection script in sandbox (for baseline comparison runs) |
 | **2** | `rda submit-profile` | Save Agent semantic annotations and readiness status (`02_data_profile.json`) |
 | **3** | `rda submit-plan` | Validate DAG and save initial `03_plan_v1.json` |
+| **3** | `rda approve-plan` | Record explicit user approval for the active plan before Stage 4 in `interactive` mode |
 | **3** | `rda replan` | Record `ReplanTrigger`, advance plan version, and invalidate downstream stages |
 | **4** | `rda exec-prep` | Run Stage 4 preparation script in sandbox, compute `PrepDiffSummary` & `SplitInfo` |
 | **5** | `rda exec-analysis` | Run Stage 5 analysis/mining script in sandbox, collect `metrics_ledger.json` & artifacts |

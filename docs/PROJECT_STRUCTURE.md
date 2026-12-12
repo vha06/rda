@@ -33,7 +33,7 @@ reliable-agentic-systems/
 │   └── rda/
 │       ├── __init__.py                         # Khai báo package `rda` và phiên bản
 │       ├── __main__.py                         # Cho phép chạy CLI qua `python -m rda`
-│       ├── cli.py                              # Giao diện dòng lệnh Typer gồm 12 lệnh cho toàn bộ vòng đời 6 giai đoạn + compare-runs
+│       ├── cli.py                              # Giao diện dòng lệnh Typer gồm 13 lệnh cho toàn bộ vòng đời 6 giai đoạn + approve-plan + compare-runs
 │       ├── runtime.py                          # Thư viện helper để script của Agent đọc dữ liệu và ghi metrics/tables chuẩn hóa trong sandbox
 │       │
 │       ├── schemas/                            # Hợp đồng lược đồ Pydantic v2 cho toàn bộ hiện vật trung gian & nhật ký vết
@@ -50,7 +50,7 @@ reliable-agentic-systems/
 │       ├── core/                               # Tầng lõi quản lý trạng thái, kiểm soát chuyển giai đoạn và sandbox
 │       │   ├── __init__.py                     # Export các thành phần core
 │       │   ├── state.py                        # `RunManager`: khởi tạo `runs/<run_id>/`, tính SHA-256, lưu JSON an toàn và ghi `trace.jsonl`
-│       │   ├── gatekeeper.py                   # `StageGatekeeper`: chặn nhảy cóc giai đoạn, kiểm tra tên cột thật, kiểm tra DAG không chu trình, giới hạn replan
+│       │   ├── gatekeeper.py                   # `StageGatekeeper`: chặn nhảy cóc giai đoạn, kiểm tra tên cột thật, DAG không chu trình, cổng duyệt kế hoạch (interactive) và trần replan
 │       │   └── sandbox.py                      # `SandboxExecutor`: chạy script Python của Agent trong subprocess cô lập có UTF-8 và timeout
 │       │
 │       ├── tools/                              # Các công cụ thực thi nghiệp vụ cho từng giai đoạn
