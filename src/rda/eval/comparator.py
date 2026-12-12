@@ -72,13 +72,38 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     task_types = [item.get("task_type") for item in s1_items]
     targets = [item.get("target_column") for item in s1_items]
     feature_sets = [set(item.get("feature_columns", [])) for item in s1_items]
+    inference_goals = [
+        item.get("inference_goal")
+        for item in s1_items
+        if item.get("inference_goal") is not None
+    ]
+    column_role_sets = [
+        {(r.get("column"), r.get("role")) for r in item.get("column_roles", [])}
+        for item in s1_items
+        if item.get("column_roles")
+    ]
+    deliverable_sets = [
+        set(item.get("required_deliverables", []))
+        for item in s1_items
+        if item.get("required_deliverables")
+    ]
+    constraint_sets = [
+        set(item.get("methodological_constraints", []))
+        for item in s1_items
+        if item.get("methodological_constraints")
+    ]
     stage1_summary = {
         "runs_present": len(s1_items),
         "task_types": task_types,
         "task_type_agreement": _exact_agreement_rate(task_types),
+        "inference_goals": inference_goals,
+        "inference_goal_agreement": _exact_agreement_rate(inference_goals),
         "target_columns": targets,
         "target_column_agreement": _exact_agreement_rate(targets),
         "feature_columns_jaccard": _mean_pairwise_jaccard(feature_sets),
+        "column_roles_jaccard": _mean_pairwise_jaccard(column_role_sets),
+        "deliverables_jaccard": _mean_pairwise_jaccard(deliverable_sets),
+        "constraints_jaccard": _mean_pairwise_jaccard(constraint_sets),
     }
 
     # Stage 2 comparison
@@ -209,16 +234,36 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         f"| Stage 1 (Task) | Task type agreement | `{stage1_summary['task_type_agreement']}` |",
         f"| Stage 1 (Task) | Target column agreement | `{stage1_summary['target_column_agreement']}` |",
         f"| Stage 1 (Task) | Feature set Jaccard | `{stage1_summary['feature_columns_jaccard']}` |",
-        f"| Stage 2 (Profile) | Readiness status agreement | `{stage2_summary['readiness_status_agreement']}` |",
-        f"| Stage 2 (Profile) | Semantic role Jaccard | `{stage2_summary['semantic_role_jaccard']}` |",
-        f"| Stage 3 (Plan) | Selected methods Jaccard | `{stage3_summary['selected_methods_jaccard']}` |",
-        f"| Stage 3 (Plan) | Replan counts | `{stage3_summary['replan_counts']}` |",
-        f"| Stage 4 (Prep) | Prepared shape agreement | `{stage4_summary['shape_agreement']}` |",
-        f"| Stage 4 (Prep) | Output hash agreement | `{stage4_summary['output_hash_agreement']}` |",
-        f"| Stage 5 (Execution) | Metric key Jaccard | `{stage5_summary['metric_key_jaccard']}` |",
-        f"| Stage 6 (Report) | Cited evidence Jaccard | `{stage6_summary['cited_evidence_jaccard']}` |",
-        "",
     ]
+    if stage1_summary["inference_goal_agreement"] is not None:
+        md_lines.append(
+            f"| Stage 1 (Task) | Inference goal agreement | `{stage1_summary['inference_goal_agreement']}` |"
+        )
+    if stage1_summary["column_roles_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 1 (Task) | Column roles Jaccard | `{stage1_summary['column_roles_jaccard']}` |"
+        )
+    if stage1_summary["deliverables_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 1 (Task) | Deliverables Jaccard | `{stage1_summary['deliverables_jaccard']}` |"
+        )
+    if stage1_summary["constraints_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 1 (Task) | Constraints Jaccard | `{stage1_summary['constraints_jaccard']}` |"
+        )
+    md_lines.extend(
+        [
+            f"| Stage 2 (Profile) | Readiness status agreement | `{stage2_summary['readiness_status_agreement']}` |",
+            f"| Stage 2 (Profile) | Semantic role Jaccard | `{stage2_summary['semantic_role_jaccard']}` |",
+            f"| Stage 3 (Plan) | Selected methods Jaccard | `{stage3_summary['selected_methods_jaccard']}` |",
+            f"| Stage 3 (Plan) | Replan counts | `{stage3_summary['replan_counts']}` |",
+            f"| Stage 4 (Prep) | Prepared shape agreement | `{stage4_summary['shape_agreement']}` |",
+            f"| Stage 4 (Prep) | Output hash agreement | `{stage4_summary['output_hash_agreement']}` |",
+            f"| Stage 5 (Execution) | Metric key Jaccard | `{stage5_summary['metric_key_jaccard']}` |",
+            f"| Stage 6 (Report) | Cited evidence Jaccard | `{stage6_summary['cited_evidence_jaccard']}` |",
+            "",
+        ]
+    )
 
     if numeric_metric_stats:
         md_lines.extend(

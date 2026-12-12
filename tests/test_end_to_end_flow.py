@@ -633,3 +633,86 @@ def test_interactive_mode_plan_approval_and_replan_gate(tmp_path: Path) -> None:
     ]
     approve_events = [e for e in trace_lines if e["action"] == "approve_plan"]
     assert [e["details"]["approved_plan_version"] for e in approve_events] == [1, 2]
+
+
+def test_stage1_catalog_fields_compared_by_compare_runs(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
+
+    spec_payload = {
+        "objective": "Compare treatment vs control conversion and revenue",
+        "task_type": "hypothesis_testing",
+        "inference_goal": "comparative_statistical",
+        "column_roles": [
+            {"column": "user_id", "role": "identifier"},
+            {"column": "variant", "role": "treatment_or_group"},
+            {"column": "device_type", "role": "predictor_or_covariate"},
+            {"column": "session_duration_sec", "role": "predictor_or_covariate"},
+            {"column": "converted", "role": "primary_outcome"},
+            {"column": "revenue_usd", "role": "secondary_outcome"},
+        ],
+        "required_deliverables": [
+            "randomization_srm_check",
+            "assumption_verification",
+            "statistical_significance_test",
+            "sensitivity_robustness_check",
+        ],
+        "methodological_constraints": [
+            "exclude_identifiers",
+            "check_statistical_assumptions",
+            "require_sensitivity_analysis",
+        ],
+    }
+    spec_file = _write_json(tmp_path / "ab_spec.json", spec_payload)
+
+    for rid in ("cat_run_1", "cat_run_2"):
+        r0 = runner.invoke(
+            app,
+            [
+                "init-run",
+                "--dataset",
+                str(ab_csv),
+                "--query",
+                "Test AB experiment",
+                "--run-id",
+                rid,
+                "--mode",
+                "autonomous",
+                "--runs-dir",
+                str(runs_dir),
+            ],
+        )
+        assert r0.exit_code == 0, r0.output
+
+        r1 = runner.invoke(
+            app,
+            [
+                "submit-task-spec",
+                "--run",
+                rid,
+                "--input",
+                str(spec_file),
+                "--runs-dir",
+                str(runs_dir),
+            ],
+        )
+        assert r1.exit_code == 0, r1.output
+
+    res_cmp = runner.invoke(
+        app,
+        [
+            "compare-runs",
+            "cat_run_1",
+            "cat_run_2",
+            "--runs-dir",
+            str(runs_dir),
+            "--json-out",
+        ],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    cmp_json = json.loads(res_cmp.output)
+    s1 = cmp_json["stage1_task"]
+    assert s1["inference_goal_agreement"] == 1.0
+    assert s1["column_roles_jaccard"] == 1.0
+    assert s1["deliverables_jaccard"] == 1.0
+    assert s1["constraints_jaccard"] == 1.0

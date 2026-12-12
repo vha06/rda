@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 
 from rda.core.state import RunManager
-from rda.schemas import AnalysisPlan, RawSchemaSnapshot, StageName
+from rda.schemas import AnalysisPlan, RawSchemaSnapshot, StageName, TaskSpec
 
 
 class GatekeeperError(ValueError):
@@ -38,6 +38,52 @@ class StageGatekeeper:
             raise GatekeeperError(
                 f"Unknown column(s) in {field_label}: {unknown}. "
                 f"Available columns: {sorted(valid_cols)}"
+            )
+
+    @staticmethod
+    def validate_task_spec_columns(
+        spec: TaskSpec, raw_schema: RawSchemaSnapshot
+    ) -> None:
+        if spec.target_column:
+            StageGatekeeper.validate_columns_exist(
+                [spec.target_column], raw_schema, "target_column"
+            )
+        StageGatekeeper.validate_columns_exist(
+            spec.feature_columns, raw_schema, "feature_columns"
+        )
+        StageGatekeeper.validate_columns_exist(
+            spec.group_columns, raw_schema, "group_columns"
+        )
+        StageGatekeeper.validate_columns_exist(
+            spec.id_columns, raw_schema, "id_columns"
+        )
+
+        if not spec.column_roles:
+            return
+
+        role_cols = [r.column for r in spec.column_roles]
+        StageGatekeeper.validate_columns_exist(
+            role_cols, raw_schema, "column_roles"
+        )
+
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for col in role_cols:
+            if col in seen:
+                duplicates.append(col)
+            seen.add(col)
+        if duplicates:
+            raise GatekeeperError(
+                f"Duplicate column(s) in column_roles: {sorted(set(duplicates))}. "
+                "Each raw column must appear exactly once."
+            )
+
+        raw_cols = {c.name for c in raw_schema.columns}
+        missing = sorted(raw_cols - seen)
+        if missing:
+            raise GatekeeperError(
+                f"Incomplete column_roles partition; unassigned raw column(s): {missing}. "
+                "Assign a role from the Stage 1 catalog to every column in 00_raw_schema.json."
             )
 
     @staticmethod

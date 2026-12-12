@@ -7,6 +7,7 @@ from rda.schemas import (
     ExecutionOutputs,
     FinalReport,
     PrepResult,
+    RawSchemaSnapshot,
     TaskSpec,
 )
 
@@ -19,6 +20,38 @@ class VanillaPolicy(BasePolicy):
     """
 
     name: str = "vanilla"
+
+    def validate_stage1(
+        self, task_spec: TaskSpec, raw_schema: RawSchemaSnapshot
+    ) -> PolicyResult:
+        warnings: list[str] = []
+        extensions: list[str] = []
+        if task_spec.task_type == "other":
+            extensions.append("task_type=other")
+        if task_spec.inference_goal == "other":
+            extensions.append("inference_goal=other")
+        other_roles = [r.column for r in task_spec.column_roles if r.role == "other"]
+        if other_roles:
+            extensions.append(f"column_roles=other({other_roles})")
+        if "other" in task_spec.required_deliverables or task_spec.custom_deliverables:
+            extensions.append("custom_deliverables")
+        if (
+            "other" in task_spec.methodological_constraints
+            or task_spec.custom_constraints
+        ):
+            extensions.append("custom_constraints")
+
+        if extensions:
+            warnings.append(
+                f"CATALOG_EXTENSION_USED: Stage 1 invoked semi-open extensions {extensions}."
+            )
+        if not task_spec.column_roles:
+            warnings.append(
+                "Stage 1 submitted without complete column_roles partition (legacy mode)."
+            )
+        if task_spec.inference_goal is None:
+            warnings.append("Stage 1 submitted without explicit inference_goal.")
+        return PolicyResult(ok=True, warnings=warnings)
 
     def validate_stage3(
         self, plan: AnalysisPlan, profile: DataProfile, task_spec: TaskSpec

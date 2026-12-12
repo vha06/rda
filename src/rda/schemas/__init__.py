@@ -1,7 +1,15 @@
 """Pydantic artifact and trace schemas for Reliable Data-Agent (RDA)."""
 
 from rda.schemas.stage0_schema import RawColumnInfo, RawSchemaSnapshot
-from rda.schemas.stage1_task import TaskSpec, TaskType
+from rda.schemas.stage1_task import (
+    ColumnRole,
+    ColumnRoleAssignment,
+    ConstraintTag,
+    DeliverableTag,
+    InferenceGoal,
+    TaskSpec,
+    TaskType,
+)
 from rda.schemas.stage2_profile import (
     ColumnStats,
     DataProfile,
@@ -35,13 +43,18 @@ __all__ = [
     "AnalyticalClaim",
     "AssumptionCheck",
     "AttemptRecord",
+    "ColumnRole",
+    "ColumnRoleAssignment",
     "ColumnStats",
+    "ConstraintTag",
     "DataProfile",
     "DataProfileInput",
     "DataWarning",
+    "DeliverableTag",
     "DeterministicProfile",
     "ExecutionOutputs",
     "FinalReport",
+    "InferenceGoal",
     "MetricEntry",
     "MetricsLedger",
     "PlanStep",
