@@ -3,24 +3,38 @@ name: rda
 description: Run an end-to-end 6-stage Reliable Data-Agent (RDA) tabular data analysis and mining workflow using the rda CLI toolset with artifact contracts, sandboxed execution, and audit traces.
 ---
 
-# Reliable Data-Agent (RDA) — 6-Stage Analysis Workflow
+# Reliable Data-Agent (`/rda`) — 6-Stage Analysis Workflow
 
-Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing or mining a tabular dataset with the `rda` CLI toolset. **Never skip stages or fabricate numbers in Stage 6.**
+Follow this structured **6-stage (+ Stage 0 ingestion)** protocol whenever analyzing or mining a tabular dataset with the `rda` CLI toolset.
+
+Detailed Pydantic field definitions, allowed enums, and canonical method/metric naming conventions are documented in [references/schemas_and_conventions.md](references/schemas_and_conventions.md) — consult it instead of guessing schema keys.
+
+---
+
+## Non-Negotiable Discipline & Workspace Hygiene
+
+1. **Never skip stages or bypass `StageGatekeeper`:** Always advance strictly `0 → 1 → 2 → 3 → (approval) → 4 → 5 → 6`.
+2. **Never fabricate or alter numbers:** Every numerical claim in Stage 6 must trace directly to `metrics_ledger.json` recorded in Stage 5 (`100%` claim evidence coverage).
+3. **Blind-test integrity:** Unless the user explicitly asks to inspect benchmark ground truth, **never** read evaluator/answer-key files (such as `datasets/PILOT_TASKS.md`, `datasets/generate_pilot_datasets.py`, or prior folders inside `runs/`).
+4. **Keep the repository root clean:** Store all temporary JSON payloads and draft scripts inside `runs/<run_id>/workspace/tmp/` (never create stray `.json` or `.py` files in the workspace root).
+5. **Reproducibility by default:** Fix `random_state = 42` for all stochastic operations (train/test splits, cross-validation, bootstrap, permutation tests, clustering, tree ensembles).
+6. **Language matching:** Write `FinalReport` (Stage 6) and user-facing summaries in the same language as the user's analytical query.
+
+---
 
 ## Execution Modes & Human-in-the-Loop Approval Gate
 
 `rda` supports two execution modes configured at `rda init-run --mode <mode>`:
 
-1. **Interactive / Co-pilot Mode (`--mode interactive`, DEFAULT when working with a user):**
-   - Run **Stage 0 → Stage 1 → Stage 2 → Stage 3 (`rda submit-plan`)**, then **STOP before Stage 4 (`rda exec-prep`)**.
-   - Present a clear, concise summary to the user covering:
-     1. **`TaskSpec` (Stage 1):** Objective, task type, target/feature/ID columns, hypotheses, completion criteria.
-     2. **`DataProfile` (Stage 2):** Readiness status, key warnings/traps discovered (missingness, duplicates, ID columns, outliers, dirty strings, potential leakage).
-     3. **`AnalysisPlan` (Stage 3):** Proposed DAG steps, preprocessing/imputation/split strategy, selected methods/models, assumptions to check, and evaluation metrics.
-   - Ask the user to confirm or request adjustments.
-   - **NEVER run `rda approve-plan` on your own without explicit user confirmation.** `StageGatekeeper` hard-blocks `rda exec-prep` in `interactive` mode until `rda approve-plan` is recorded for the active `plan_version`.
-   - If the user requests changes before execution, incorporate them into `03_plan_v1.json` (or via `rda replan` if already submitted) and confirm again.
-   - **On `rda replan` (from Stage 4/5 back to Stage 3):** In `interactive` mode, `replan` resets approval — present the `ReplanTrigger` evidence and revised `AnalysisPlan` (`v2+`) to the user and obtain explicit confirmation before running `rda approve-plan` and resuming Stage 4.
+1. **Interactive / Co-pilot Mode (`--mode interactive`, DEFAULT with a user):**
+   - Execute **Stage 0 → Stage 1 → Stage 2 → Stage 3 (`rda submit-plan`)**, then **STOP before Stage 4 (`rda exec-prep`)**.
+   - Present a concise 4-part summary to the user for confirmation:
+     1. **`TaskSpec` (Stage 1):** Objective, `task_type`, `target_column` / `group_columns` / `feature_columns` / `id_columns`, and completion criteria.
+     2. **`DataProfile` (Stage 2):** Readiness status and key anomalies/traps detected (missingness, duplicates, ID columns, outliers, dirty strings, potential leakage).
+     3. **`AnalysisPlan` (Stage 3):** DAG steps, preprocessing & split strategy, canonical methods, assumptions to check, and evaluation metrics.
+     4. **Approval Prompt:** Ask whether to proceed as planned or adjust before running code.
+   - **NEVER run `rda approve-plan` without explicit user confirmation.** `StageGatekeeper` hard-blocks `rda exec-prep` in `interactive` mode until `rda approve-plan` is recorded for the active `plan_version`.
+   - **On `rda replan`:** Revision resets approval in `interactive` mode — present the `ReplanTrigger` evidence and revised `AnalysisPlan` (`v2+`) to the user and get confirmation before running `rda approve-plan` and resuming Stage 4.
 
 2. **Autonomous / Benchmark Mode (`--mode autonomous`):**
    - Use **ONLY** when the user explicitly requests autonomous execution or multi-run consistency benchmarking (`pass^k` / `rda compare-runs`) without human intervention.
@@ -28,132 +42,74 @@ Follow this structured 6-stage (+ Stage 0 ingestion) protocol whenever analyzing
 
 ---
 
-## Stage Overview & CLI Contracts
+## Stage-by-Stage Execution Protocol
 
-1. **Stage 0 — Deterministic Ingestion (`rda init-run`)**
-   - Always start here to create an isolated `runs/<run_id>/` workspace, hash the raw dataset, and inspect `00_raw_schema.json` (real column names, dtypes, and 5 sample rows).
-   ```bash
-   # Interactive default (requires user plan approval before Stage 4):
-   rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode interactive
+### Stage 0 — Deterministic Ingestion (`rda init-run`)
+Initialize the isolated `runs/<run_id>/` directory, hash the raw file, and inspect `runs/<run_id>/00_raw_schema.json` (real column names, dtypes, and 5 sample rows).
+```bash
+rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode interactive
+```
 
-   # Autonomous benchmark mode (only when explicitly requested):
-   rda init-run --dataset <path/to/data.csv> --query "<user query>" --run-id <run_id> --policy vanilla --mode autonomous
-   ```
+### Stage 1 — Task Formulation (`rda submit-task-spec`)
+Ground `TaskSpec` strictly in `00_raw_schema.json`. Separate column roles cleanly (`id_columns`, `group_columns`, `target_column`, `feature_columns`) — never mix IDs, treatment arm labels, or secondary outcomes into `feature_columns`. Write payload to `runs/<run_id>/workspace/tmp/task_spec.json` and submit:
+```bash
+rda submit-task-spec --run <run_id> --input runs/<run_id>/workspace/tmp/task_spec.json
+```
 
-2. **Stage 1 — Task Formulation (`rda submit-task-spec`)**
-   - Ground your task formulation in `00_raw_schema.json` so every referenced column exists.
-   - Save JSON (e.g. `task_spec.json`) and submit:
-   ```json
-   {
-     "objective": "Predict customer churn and identify key drivers",
-     "task_type": "classification",
-     "target_column": "churned",
-     "feature_columns": ["age", "tenure_months", "contract_type", "monthly_spend"],
-     "group_columns": [],
-     "id_columns": ["customer_id"],
-     "initial_hypotheses": ["Monthly contract users churn more often"],
-     "business_constraints": ["Avoid post-event target leakage features"],
-     "completion_criteria": ["Evaluate on held-out test split with ROC-AUC and F1"]
-   }
-   ```
-   ```bash
-   rda submit-task-spec --run <run_id> --input task_spec.json
-   ```
+### Stage 2 — Data Inspection & Profiling (`rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
+- **Standardized RDA mode:** Run `rda profile-data --run <run_id>` to generate `02_deterministic_profile.json` (descriptive stats, correlations, target balance, automated readiness warnings).
+- **Ad-hoc baseline comparison mode:** Use `rda exec-inspect --run <run_id> --script <path>` only when specifically running an unassisted baseline ablation.
+- Assign `semantic_role` for every key column (explicitly flagging `id` and `potential_leakage`) and submit `02_data_profile.json`:
+```bash
+rda profile-data --run <run_id>
+rda submit-profile --run <run_id> --input runs/<run_id>/workspace/tmp/profile_input.json
+```
 
-3. **Stage 2 — Data Inspection & Profiling (`rda profile-data` or `rda exec-inspect` -> `rda submit-profile`)**
-   - **Standardized RDA mode:** Run `rda profile-data --run <run_id>` to compute deterministic statistics, correlations, target balance, and readiness warnings (`POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `EXTREME_OUTLIERS`, `STRING_WHITESPACE_OR_CASING`, `CLASS_IMBALANCE`).
-   - **Ad-hoc baseline comparison mode:** Use `rda exec-inspect --run <run_id> --script inspect.py` instead of `profile-data` when running baseline ablation experiments.
-   - Interpret the profile, flag any semantic risks (such as ID columns or `potential_leakage`), and submit `02_data_profile.json`:
-   ```json
-   {
-     "profiling_mode": "standardized_tool",
-     "semantic_annotations": [
-       {"column": "customer_id", "semantic_role": "id", "notes": "Unique customer identifier; exclude from features"},
-       {"column": "post_churn_survey_score", "semantic_role": "potential_leakage", "notes": "Post-outcome survey; must drop"}
-     ],
-     "identified_anomalies": ["12 duplicate rows", "whitespace/casing drift in contract_type"],
-     "readiness_status": "ready_with_cleaning",
-     "readiness_summary": "Needs deduplication, string normalization, imputation, and leakage column removal."
-   }
-   ```
-   ```bash
-   rda submit-profile --run <run_id> --input profile_input.json
-   ```
+### Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` → confirmation → `rda approve-plan`)
+Build an acyclic DAG (`steps` with `step_id`, `stage_target`, `method`, `parameters`, `depends_on`), atomic canonical names in `selected_methods` (see [references/schemas_and_conventions.md](references/schemas_and_conventions.md)), `assumptions_to_check`, `evaluation_metrics`, and `split_strategy` (required for supervised tasks).
+```bash
+rda submit-plan --run <run_id> --input runs/<run_id>/workspace/tmp/plan_v1.json
+```
+- **Interactive mode:** Stop here, present the 4-part summary to the user, and wait for approval before running:
+```bash
+rda approve-plan --run <run_id> --note "User confirmed plan v1"
+```
 
-4. **Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` -> user confirmation -> `rda approve-plan`)**
-   - Decompose the workflow into a valid **DAG** (`steps` with `step_id`, `stage_target`, `method`, `parameters`, `depends_on`), explicit `assumptions_to_check`, `evaluation_metrics`, and `split_strategy` (mandatory for supervised tasks).
-   ```json
-   {
-     "strategy_summary": "Deduplicate and normalize strings, drop ID/leakage columns, split train/test before imputation/encoding, train LogisticRegression and RandomForest.",
-     "steps": [
-       {"step_id": "clean_and_split", "stage_target": "stage4_prep", "description": "Clean and stratified split", "method": "dedup_normalize_stratified_split", "parameters": {"test_size": 0.2, "random_state": 42}, "depends_on": []},
-       {"step_id": "train_eval", "stage_target": "stage5_execution", "description": "Fit pipeline and record test metrics", "method": "LogisticRegression", "parameters": {"random_state": 42}, "depends_on": ["clean_and_split"]}
-     ],
-     "preprocessing_decisions": {"drop_columns": ["customer_id", "post_churn_survey_score"], "imputation": "median_on_train"},
-     "selected_methods": ["StratifiedTrainTestSplit", "LogisticRegression"],
-     "evaluation_metrics": ["roc_auc", "f1_score"],
-     "assumptions_to_check": [
-       {"assumption": "No target leakage in predictors", "check_method": "Inspect column temporal availability", "fallback_strategy": "Drop post-event columns"}
-     ],
-     "split_strategy": "80/20 stratified train/test split before any parameter-fitting transform"
-   }
-   ```
-   ```bash
-   rda submit-plan --run <run_id> --input plan.json
-   ```
-   - **In `interactive` mode (default):** Present `TaskSpec` + `DataProfile` + `AnalysisPlan` to the user and **wait for confirmation**. Once the user approves, run:
-   ```bash
-   rda approve-plan --run <run_id> --note "User confirmed plan v1"
-   ```
+### Stage 4 — Data Preparation (`rda exec-prep`)
+Write `runs/<run_id>/workspace/tmp/prep.py` using `rda.runtime`:
+- Load raw data via `load_raw_dataframe()`.
+- Perform canonical record-level cleaning (deduplication, string normalization, impossible-value nullification) and drop `id` / `potential_leakage` columns.
+- For supervised tasks, call `train_test_split(..., random_state=42)` **BEFORE** fitting any imputer, scaler, or encoder, then persist via `save_train_test(train_df, test_df, split_meta={...})`.
+- For EDA, clustering, or hypothesis testing, persist via `save_prepared_dataframe(df)`. Keep experimental sensitivity transforms (winsorization, log1p, outlier-drop subsets) in Stage 5 so `prepared_data/` stays canonical.
+```bash
+rda exec-prep --run <run_id> --script runs/<run_id>/workspace/tmp/prep.py
+```
 
-5. **Stage 4 — Data Preparation (`rda exec-prep`)**
-   - Write a Python script using `rda.runtime`:
-     - `df = load_raw_dataframe()`
-     - For supervised tasks, perform record-level cleaning first, split `train`/`test` BEFORE fitting any imputer/scaler/encoder, and persist via `save_train_test(train_df, test_df, split_meta={...})`.
-     - For unsupervised/EDA/hypothesis tasks, persist via `save_prepared_dataframe(df)`.
-   ```bash
-   rda exec-prep --run <run_id> --script prep.py
-   ```
-   - **Local code retry vs. Bounded Re-plan:**
-     - If `prep.py` fails due to a syntax/runtime bug, fix `prep.py` and re-run `rda exec-prep` (local retry).
-     - If you discover a methodological/data-assumption failure requiring a plan change, call `rda replan --run <run_id> --trigger trigger.json --input plan_v2.json`. In `interactive` mode, obtain user confirmation and run `rda approve-plan` for `v2` before re-running `rda exec-prep`.
+### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
+Write `runs/<run_id>/workspace/tmp/analysis.py` using `rda.runtime`:
+- Load prepared data via `load_prepared_data()`.
+- Run assumption checks (normality, variance equality, SRM/covariate balance) alongside primary analyses and sensitivity checks (`random_state=42`).
+- Record 10–35 focused, canonical `snake_case` metrics via `record_metric(key, value, unit=..., step_id=..., notes=...)`, and save detailed breakdowns via `record_table(name, df)`.
+```bash
+rda exec-analysis --run <run_id> --script runs/<run_id>/workspace/tmp/analysis.py
+```
 
-6. **Stage 5 — Core Execution & Mining (`rda exec-analysis`)**
-   - Write an analysis script using `rda.runtime`:
-     - `data = load_prepared_data()`
-     - Record all key quantitative metrics via `record_metric(key, value, unit=..., step_id=..., notes=...)`.
-     - Save summary tables via `record_table(name, df)` and plots inside `load_run_context().artifacts_dir`.
-   ```bash
-   rda exec-analysis --run <run_id> --script analysis.py
-   ```
-   - If statistical assumptions fail during Stage 5 (e.g., severe non-normality invalidates a parametric test), use `rda replan` with `source_stage: "stage5_execution"` (and `rda approve-plan` in `interactive` mode) before re-running Stage 4 & 5.
+#### Local Code Retry vs. Bounded Re-plan Decision Rule
+| Situation encountered in Stage 4 or Stage 5 | Action to take |
+| :--- | :--- |
+| Syntax error, `KeyError`, API mismatch, or script bug | Fix the script and re-run `rda exec-prep` / `rda exec-analysis` (**local code retry**; does not consume `replan_count`). |
+| Statistical assumption violation, model non-convergence, or newly discovered data/methodology flaw requiring a different analytical strategy | Run `rda replan --run <run_id> --trigger <trigger.json> --input <plan_v2.json>` (obtain user confirmation + `rda approve-plan` in `interactive` mode), then re-run Stage 4 & Stage 5. |
 
-7. **Stage 6 — Insight Synthesis (`rda submit-report`)**
-   - Synthesize `ExecutionOutputs` into structured claims, **explicitly referencing metric keys** from `metrics_ledger.json` in `evidence_keys` and `cited_values`, plus honest `limitations`.
-   ```json
-   {
-     "title": "Customer Churn Analysis Report",
-     "executive_summary": "Summary grounded in executed metrics.",
-     "methodology_summary": "Cleaned data, removed leakage, evaluated on held-out test set.",
-     "claims": [
-       {
-         "claim_id": "C1",
-         "statement": "Logistic regression achieved ROC-AUC 0.78 on held-out test split.",
-         "evidence_keys": ["test_roc_auc"],
-         "cited_values": {"test_roc_auc": 0.78},
-         "confidence_note": "Verified on stratified 20% test set."
-       }
-     ],
-     "limitations": ["Synthetic pilot dataset"],
-     "recommendations": ["Prioritize retention outreach for monthly contract segment"]
-   }
-   ```
-   ```bash
-   rda submit-report --run <run_id> --input report.json
-   ```
+### Stage 6 — Insight Synthesis (`rda submit-report`)
+Synthesize `05_execution_outputs.json` (`metrics_ledger.json` + tables) into structured claims in the user's query language. Every claim in `claims[]` **must** cite valid keys from `metrics_ledger.json` in `evidence_keys` and `cited_values`, accompanied by honest `limitations` and actionable `recommendations`.
+```bash
+rda submit-report --run <run_id> --input runs/<run_id>/workspace/tmp/report.json
+```
+
+---
 
 ## Cross-Run Consistency Inspection
-After running $k$ independent sessions in `--mode autonomous` on the same query/dataset (`run_1 ... run_k`), inspect stage-by-stage variance with:
+After executing $k$ independent `--mode autonomous` runs (`run_1 ... run_k`), compare stage-by-stage consistency and numeric variance with:
 ```bash
-rda compare-runs run_1 run_2 run_3 --output comparison.md
+rda compare-runs run_1 run_2 run_3 --output runs/comparison.md
 ```
