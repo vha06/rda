@@ -76,9 +76,11 @@ rda profile-data --run <run_id>
 rda submit-profile --run <run_id> --input runs/<run_id>/workspace/tmp/profile_input.json
 ```
 
-### Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` → confirmation → `rda approve-plan`)
-Build an acyclic DAG (`steps` with `step_id`, `stage_target`, `method`, `parameters`, `depends_on`), atomic canonical names in `selected_methods` (see [references/schemas_and_conventions.md](references/schemas_and_conventions.md)), `assumptions_to_check`, `evaluation_metrics`, and `split_strategy` (required for supervised tasks).
+### Stage 3 — Analytical Planning & Approval Gate (`rda describe-stage --stage 3` + `rda submit-plan` → confirmation → `rda approve-plan`)
+- **Inspect Stage 3 semi-open catalog:** Run `rda describe-stage --stage 3 --run <run_id>` (filters automatically by Stage 1 `task_type`) for the decision playbook, atomic `methods`, `evaluation_metrics`, `split_strategy`, and `assumption_types`.
+- Build an acyclic DAG (`steps` with `step_id`, `stage_target`, `method`, `parameters`, `depends_on` — never depend a `stage4_prep` step on a `stage5_execution` step), align `preprocessing_ops` with Stage 2 `structured_anomalies`, set `assumptions_to_check` (`assumption_type`), `evaluation_metrics`, and `split_strategy` (+ `split_details`), fixing `"random_state": 42` in stochastic step parameters. Use `"other"` only with non-empty justification / `custom_*` fields.
 ```bash
+rda describe-stage --stage 3 --run <run_id>
 rda submit-plan --run <run_id> --input runs/<run_id>/workspace/tmp/plan_v1.json
 ```
 - **Interactive mode:** Stop here, present the 4-part summary to the user, and wait for approval before running:

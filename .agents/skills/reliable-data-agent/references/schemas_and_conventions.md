@@ -42,16 +42,18 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
   - `readiness_status`: `"ready" | "ready_with_cleaning" | "blocked"` (`"blocked"` hard-stops `submit-plan`)
   - `readiness_summary`: `str` (required)
 
-### Stage 3: `AnalysisPlan` & `ReplanTrigger` (`rda submit-plan` / `rda replan`)
-- **`AnalysisPlan` fields:**
+### Stage 3: `AnalysisPlan` & `ReplanTrigger` (`rda describe-stage --stage 3 --run <run_id>` → `rda submit-plan` / `rda replan`)
+- **`AnalysisPlan` fields (Semi-Open Catalog `v1.0`):**
+  - `catalog_version`: `"1.0"` (defaults to `STAGE3_CATALOG_VERSION`)
   - `strategy_summary` (`str`, required)
   - `steps` (`list[PlanStep]`, **required, `min_length=1`**):
-    - `step_id` (`str`), `stage_target` (`"stage4_prep" | "stage5_execution"`), `description` (`str`), `method` (`str`), `parameters` (`dict`), `depends_on` (`list[str]`) — must form an acyclic DAG.
-  - `preprocessing_decisions` (`dict[str, Any]`)
-  - `selected_methods` (`list[str]`, **required, `min_length=1`**)
-  - `evaluation_metrics` (`list[str]`)
-  - `assumptions_to_check` (`list[{ "assumption": str, "check_method": str, "fallback_strategy": str }]`)
-  - `split_strategy` (`str | null` — mandatory for `classification`/`regression`)
+    - `step_id` (`str`), `stage_target` (`"stage4_prep" | "stage5_execution"`), `description` (`str`), `method` (`MethodId` or `"other"`), `custom_method_name` (`str | null`, **required** if `method="other"`), `justification` (`str | null`, **required** if `method="other"`), `parameters` (`dict` — include `"random_state": 42` for stochastic methods), `depends_on` (`list[str]`) — must form an acyclic DAG and `stage4_prep` steps cannot depend on `stage5_execution` steps.
+  - `preprocessing_ops`: `list[RecommendedAction]` (reuses Stage 2 action IDs, e.g. `"drop_duplicates"`, `"flag_leakage_exclude"`, `"scale_features"`)
+  - `preprocessing_decisions` (`dict[str, Any]` — detailed column-level parameters)
+  - `selected_methods` (`list[MethodId]`, **required, `min_length=1`**) & `custom_methods` (`list[str]`, **required** if `"other"` in `selected_methods`)
+  - `evaluation_metrics` (`list[EvaluationMetricId]`) & `custom_metrics` (`list[str]`, **required** if `"other"` in `evaluation_metrics`)
+  - `assumptions_to_check` (`list[{ "assumption_type": AssumptionTypeId | null, "assumption": str, "check_method": str, "fallback_strategy": str, "justification": str | null }]`, `justification` **required** if `assumption_type="other"`)
+  - `split_strategy` (`SplitStrategyId | null` — mandatory for `classification`/`regression`; `"other"` requires `split_strategy_justification`) & `split_details` (`str | null`)
 - **`ReplanTrigger` fields (for `rda replan --trigger ...`):**
   - `source_stage`: `"stage4_prep" | "stage5_execution"`
   - `reason_category`: `"assumption_violation" | "data_insufficiency" | "model_non_convergence" | "methodological_issue" | "other"`
@@ -76,13 +78,14 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
 
 ## 2. Canonical Naming Conventions (Anti-Drift Guidelines)
 
-### A. Atomic Method Names in `selected_methods` (Stage 3)
-Use **one atomic canonical method name per entry** — never concatenate multiple methods with `_and_` or `And`:
-- **Data Integrity & Balance:** `ChiSquareSRM`, `ChiSquareBalance`, `MannWhitneyUBalance`, `StratifiedTrainTestSplit`
-- **Categorical / Conversion Tests:** `TwoProportionZTest`, `ChiSquareTest`, `FisherExactTest`, `CochranMantelHaenszel`
-- **Continuous / Assumption Checks:** `ShapiroWilk`, `LeveneTest`, `WelchTTest`, `MannWhitneyU`, `BrunnerMunzel`, `YuenTrimmedTTest`, `BootstrapCI`, `PermutationTest`
-- **Sensitivity & Adjustment:** `WinsorizedMeanSensitivity`, `OutlierExclusionSensitivity`, `LogTransformSensitivity`, `TwoPartHurdleModel`, `HolmBonferroni`
-- **Modeling & Clustering:** `LogisticRegression`, `RandomForestClassifier`, `GradientBoostingClassifier`, `PermutationImportance`, `StandardScaler`, `KMeans`, `HierarchicalClustering`, `SilhouetteAnalysis`, `PCA`
+### A. Atomic Method Names in `selected_methods` & `steps[*].method` (Stage 3 Catalog v1.0)
+Use **one atomic canonical method ID per entry** (run `rda describe-stage --stage 3 --run <run_id>` for filtered options; never concatenate methods with `_and_` or `And`):
+- **Prep & Split:** `DeduplicateRows`, `DropIdAndLeakage`, `NormalizeCategories`, `SimpleImputer`, `StandardScaler`, `RobustScaler`, `OneHotEncoder`, `StratifiedTrainTestSplit`, `RandomTrainTestSplit`, `TimeBasedSplit`
+- **Assumptions & Balance:** `ChiSquareSRM`, `CovariateBalanceCheck`, `ShapiroWilk`, `LeveneTest`, `VIFCheck`
+- **Hypothesis Testing & Sensitivity:** `TwoProportionZTest`, `ChiSquareTest`, `FisherExactTest`, `WelchTTest`, `MannWhitneyU`, `BootstrapCI`, `PermutationTest`, `WinsorizedMeanSensitivity`, `OutlierExclusionSensitivity`, `LogTransformSensitivity`, `HolmBonferroni`
+- **Supervised Modeling:** `LogisticRegression`, `RandomForestClassifier`, `GradientBoostingClassifier`, `RidgeRegression`, `RandomForestRegressor`, `PermutationImportance`
+- **Clustering & EDA:** `DescriptiveSummaryStats`, `KMeans`, `HierarchicalClustering`, `SilhouetteAnalysis`, `PCA`
+- **Custom Extension:** `other` (with `custom_methods` / `custom_method_name` + `justification`)
 
 ### B. Stage 4 vs. Stage 5 Responsibility Boundary
 - **Stage 4 (`prep.py`):** Perform canonical record cleaning (deduplication, string whitespace/casing normalization, invalid value nullification), drop `id` and `potential_leakage` columns, and perform `train`/`test` splitting (`random_state=42`) **before** any parameter-fitting transform (`imputer`, `scaler`, `encoder`).

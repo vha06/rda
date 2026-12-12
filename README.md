@@ -246,11 +246,123 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 3 — Analytical Planning & Approval Gate (`rda submit-plan` → `rda approve-plan` / `rda replan`)
-- **What happens:** The Agent decomposes the task into an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), preprocessing decisions, `selected_methods`, `evaluation_metrics`, `assumptions_to_check` with fallback strategies, and `split_strategy`.
+### Stage 3 — Analytical Planning & Approval Gate (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
+- **What happens:**
+  1. The Agent inspects Stage 3's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 3 --run <run_id>` (or `--task-type <task_type>`), which filters the 4 Stage 3 registries (`methods`, `evaluation_metrics`, `split_strategies`, `assumption_types`) to the active problem class and provides the default **Decision Playbook**.
+  2. The Agent builds an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), Stage 2-aligned `preprocessing_ops`, atomic `selected_methods`, `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + fallback strategies), `split_strategy` (+ `split_details`), and deterministic `random_state` parameters. Custom `"other"` entries require explicit justification/`custom_*` names.
+  3. `StageGatekeeper` blocks reverse cross-stage dependencies (`stage4_prep` depending on `stage5_execution`) and `VanillaPolicy` cross-checks Stage 1 deliverables + Stage 2 anomalies (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
   - **Interactive Gate (`--mode interactive`, default):** Execution pauses here so the Agent presents `TaskSpec`, `DataProfile`, and `AnalysisPlan` to the user; `StageGatekeeper` blocks Stage 4 until `rda approve-plan` records user confirmation.
   - **Autonomous Mode (`--mode autonomous`):** Proceeds automatically for blind multi-run consistency experiments (`pass^k`).
-- **Why it matters:** Stage 3 is the primary source of methodological divergence. Requiring an explicit, acyclic DAG plus assumption-fallback pairs (and human alignment in interactive mode) prevents impulsive coding and makes strategy changes auditable.
+- **Why it matters:** Stage 3 is the primary source of methodological divergence. Coupling a task-filtered atomic method catalog, explicit Stage 1–2 cross-checks, and human alignment before execution slashes arbitrary drift across repeated runs while keeping a justified `other` escape hatch.
+
+<details>
+<summary><strong>Stage 3 Semi-Open Catalog Reference (v1.0) — Click to expand Decision Playbook & all 4 categories</strong></summary>
+
+> Standardized choices served by `rda describe-stage --stage 3 [--run <run_id> | --task-type <type>]` for `03_plan_v{k}.json`. Using `other` requires explicit `justification` / `custom_methods` / `custom_metrics` / `split_strategy_justification`.
+
+**Decision Playbook (Stage 1 + Stage 2 → Stage 3 Default Rules)**
+1. Always map high-severity Stage 2 `structured_anomalies` into Stage 4 prep steps (`DeduplicateRows`, `DropIdAndLeakage`, `NormalizeCategories`, `SimpleImputer`, `StandardScaler`/`RobustScaler`).
+2. Keep canonical cleaning and splitting in Stage 4, and experimental sensitivity transforms (`WinsorizedMeanSensitivity`, `OutlierExclusionSensitivity`, `LogTransformSensitivity`) in Stage 5.
+3. For `hypothesis_testing` with `treatment_or_group`: start with `ChiSquareSRM` + `CovariateBalanceCheck`; use `TwoProportionZTest`/`FisherExactTest` for binary outcomes and `ShapiroWilk` + `LeveneTest` → `WelchTTest` + `MannWhitneyU` + `BootstrapCI` for skewed/zero-inflated continuous outcomes.
+4. For `classification`: use `stratified_train_test_cv` (`StratifiedTrainTestSplit`) prior to fitting transformers; pair `roc_auc`, `pr_auc`, and `f1_score` under `target_imbalance`.
+5. For `regression`: use `random_train_test_cv` or `time_based_split`; run `VIFCheck` under `high_multicollinearity` and evaluate `rmse`, `mae`, `r2`.
+6. For `clustering`: apply `StandardScaler`/`RobustScaler` under `scale_disparity`, select `k` via `SilhouetteAnalysis`, and validate stability with `full_sample_with_bootstrap` (`bootstrap_ari`).
+7. Use `other` only when no fixed option applies, always providing justification and fixing `random_state=42` on stochastic steps.
+
+**1. Atomic Methods (`selected_methods` / `steps[*].method`)**
+
+| ID | Category | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `DeduplicateRows` | Prep & Split | Stage 2 reports `duplicate_rows > 0`. | Drop exact duplicate records in Stage 4 with row-count diff tracking. |
+| `DropIdAndLeakage` | Prep & Split | Dataset contains `identifier`, `drop_candidate`, or `potential_leakage` columns. | Remove non-predictive IDs and post-outcome leakage features before splitting/modeling. |
+| `NormalizeCategories` | Prep & Split | Stage 2 detects `STRING_WHITESPACE_OR_CASING` or `type_or_format_mismatch`. | Trim whitespace, unify casing, and normalize canonical category spellings. |
+| `SimpleImputer` | Prep & Split | Features have `missing_values` requiring imputation (fit strictly on train split if supervised). | Impute numeric features with median and categorical features with most frequent value. |
+| `StandardScaler` | Prep & Split | Distance-based or linear models with `scale_disparity` and moderate tails (fit on train only). | Center features to zero mean and unit variance. |
+| `RobustScaler` | Prep & Split | `scale_disparity` combined with heavy skewness or extreme outliers. | Scale numeric features using median and interquartile range. |
+| `OneHotEncoder` | Prep & Split | Low-to-medium cardinality nominal categorical features (fit on train if supervised). | Convert nominal categories to binary indicator columns with `handle_unknown='ignore'`. |
+| `StratifiedTrainTestSplit` | Prep & Split | Supervised classification (especially with `target_imbalance`); fix `random_state=42`. | Partition raw cleaned data into stratified train and untouched held-out test sets. |
+| `RandomTrainTestSplit` | Prep & Split | Supervised regression without time ordering; fix `random_state=42`. | Partition dataset uniformly into train and held-out test sets. |
+| `TimeBasedSplit` | Prep & Split | Task includes a `time_index` predicting future outcomes from past records. | Split records chronologically so test observations occur strictly after training observations. |
+| `ChiSquareSRM` | Assumptions & Balance | Every A/B experiment or randomized comparative study with `treatment_or_group`. | Test observed arm counts against expected allocation using Pearson chi-square goodness-of-fit. |
+| `CovariateBalanceCheck` | Assumptions & Balance | When treatment arms should be balanced across baseline covariates. | Compare baseline covariates across groups via chi-square or Mann-Whitney/standardized differences. |
+| `ShapiroWilk` | Assumptions & Balance | Before trusting small-sample parametric t-tests or linear residual normality. | Test whether a continuous variable or residual sample departs significantly from normality. |
+| `LeveneTest` | Assumptions & Balance | Comparing continuous metrics across two or more groups. | Test equality of group variances to justify Welch vs pooled-variance assumptions. |
+| `VIFCheck` | Assumptions & Balance | Stage 2 reports `high_multicollinearity` among linear/logistic predictors. | Quantify predictor collinearity inflation prior to interpreting linear model coefficients. |
+| `TwoProportionZTest` | Hypothesis & Sensitivity | Comparing binary conversion/rate outcomes across two adequately sized arms. | Asymptotic z-test for difference between two independent binomial proportions. |
+| `ChiSquareTest` | Hypothesis & Sensitivity | Testing independence between categorical variables or 2+ categorical groups. | Chi-square test of independence across contingency table counts. |
+| `FisherExactTest` | Hypothesis & Sensitivity | 2x2 binary comparisons with small counts or cross-check alongside `TwoProportionZTest`. | Exact hypergeometric p-value for 2x2 contingency tables. |
+| `WelchTTest` | Hypothesis & Sensitivity | Comparing continuous means across two groups without assuming equal variances. | Unequal-variance t-test for difference in group means. |
+| `MannWhitneyU` | Hypothesis & Sensitivity | Skewed, zero-inflated, ordinal, or outlier-heavy group comparisons. | Rank-sum non-parametric test robust to non-normality and heavy tails. |
+| `BootstrapCI` | Hypothesis & Sensitivity | Estimating uncertainty for skewed means, ratios, or relative lifts; fix `random_state=42`. | Non-parametric percentile/BCa resampling confidence interval. |
+| `PermutationTest` | Hypothesis & Sensitivity | Exact distribution-free sensitivity check on mean/median differences; fix `random_state=42`. | Randomly permute group labels to compute an empirical two-sided p-value. |
+| `WinsorizedMeanSensitivity` | Hypothesis & Sensitivity | Continuous outcomes with extreme whales/outliers (executed in Stage 5). | Re-evaluate group differences after capping upper/lower tails (e.g., 99th percentile). |
+| `OutlierExclusionSensitivity` | Hypothesis & Sensitivity | Verifying whether conclusions survive exclusion of IQR/quantile outliers (Stage 5). | Compare primary results with and without extreme observations. |
+| `LogTransformSensitivity` | Hypothesis & Sensitivity | Positive heavily right-skewed or zero-inflated financial/duration outcomes (Stage 5). | Re-run group or regression tests on `log1p`-transformed positive scale. |
+| `HolmBonferroni` | Hypothesis & Sensitivity | Testing multiple primary/secondary outcomes or multiple subgroup hypotheses simultaneously. | Step-down family-wise error rate control across p-values. |
+| `LogisticRegression` | Supervised Modeling | Interpretable linear baseline for binary/multiclass classification. | Regularized linear probability classifier with interpretable log-odds coefficients. |
+| `RandomForestClassifier` | Supervised Modeling | Non-linear tabular classification capturing interactions (`random_state=42`). | Bagged decision tree ensemble robust to monotonic transforms and outliers. |
+| `GradientBoostingClassifier` | Supervised Modeling | High-accuracy non-linear tabular classification benchmark (`random_state=42`). | Stage-wise additive boosted tree classifier for structured tabular predictors. |
+| `RidgeRegression` | Supervised Modeling | Interpretable linear regression, especially with multicollinearity across scaled features. | OLS regression with L2 penalty shrinking correlated coefficients stably. |
+| `RandomForestRegressor` | Supervised Modeling | Non-linear tabular regression benchmark resilient to skewness (`random_state=42`). | Tree ensemble regressor predicting continuous outcomes without linearity assumptions. |
+| `PermutationImportance` | Supervised Modeling | Stage 1 includes `feature_importance_ranking` (`random_state=42`). | Model-agnostic importance measuring metric drop when each predictor is randomly shuffled. |
+| `DescriptiveSummaryStats` | Clustering & EDA | Computing subgroup tables, medians/IQRs, Spearman/Pearson correlations in EDA. | Structured descriptive distributions and non-causal bivariate summaries. |
+| `KMeans` | Clustering & EDA | Partitioning scaled numeric entities into compact spherical segments (`random_state=42`). | Centroid-based clustering partitioning observations into k convex segments. |
+| `HierarchicalClustering` | Clustering & EDA | Comparing cluster structure across linkage methods or validating KMeans partitions. | Bottom-up hierarchical clustering (e.g., Ward linkage) without random initialization. |
+| `SilhouetteAnalysis` | Clustering & EDA | Selecting optimal cluster count k and evaluating segment cohesion/separation. | Evaluate Silhouette, Davies-Bouldin, and Calinski-Harabasz scores across candidate k values. |
+| `PCA` | Clustering & EDA | Inspecting collinearity structure or orthogonal variance directions in scaled features. | Linear orthogonal projection summarizing explained variance across principal components. |
+| `other` | Extension | Only when no fixed Stage 3 method fits (e.g., `CoxPH`, `LightGBM`, `DBSCAN`); requires justification. | Specialized method documented in `custom_methods` or `custom_method_name` with `justification`. |
+
+**2. Evaluation Metrics (`evaluation_metrics`)**
+
+| ID | Scope | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `roc_auc` | Classification | Threshold-independent discrimination on binary classification. | Area under the Receiver Operating Characteristic curve. |
+| `pr_auc` | Classification | Essential when `target_imbalance` makes ROC-AUC overly optimistic. | Area under the Precision-Recall curve. |
+| `f1_score` | Classification | Balancing precision and recall at decision threshold, especially under class imbalance. | Harmonic mean of precision and recall. |
+| `precision` | Classification | When false positives are costly. | Fraction of predicted positives that are truly positive. |
+| `recall` | Classification | When missing positive cases (e.g., churn/fraud) is costly. | Fraction of actual positives correctly identified. |
+| `accuracy` | Classification | Balanced classification only (never use alone under `target_imbalance`). | Overall proportion of correct class predictions. |
+| `rmse` | Regression | Standard regression metric emphasizing larger prediction errors. | Square root of mean squared prediction residuals. |
+| `mae` | Regression | Robust regression error metric when targets have heavy tails or outliers. | Average absolute residual magnitude on target scale. |
+| `r2` | Regression | Quantifying variance explained on held-out test split. | Proportion of target variance explained by predictions. |
+| `p_value` | Hypothesis / EDA | All formal statistical hypothesis and SRM/balance checks. | Probability of observing a test statistic at least as extreme under the null hypothesis. |
+| `effect_size_abs` | Hypothesis / EDA | Quantifying practical magnitude (e.g., pp conversion difference or mean delta). | Raw difference in rates, means, or medians between treatment and control. |
+| `effect_size_rel` | Hypothesis Testing | Reporting percentage change relative to baseline control group. | Proportional uplift (`(treatment - control) / control`). |
+| `confidence_interval` | Hypothesis / Regression | Pairing point estimates of lifts or parameters with uncertainty bounds. | Lower and upper uncertainty bounds around estimated effect. |
+| `silhouette_score` | Clustering | Primary cluster separation and cohesion score for selecting k. | Mean silhouette coefficient in `[-1, 1]` measuring intra-cluster cohesion vs separation. |
+| `davies_bouldin` | Clustering | Secondary clustering validity index (lower indicates better separation). | Average similarity ratio between each cluster and its most similar neighbor. |
+| `calinski_harabasz` | Clustering | Variance-ratio criterion for evaluating convex cluster compactness (higher is better). | Ratio of between-cluster dispersion to within-cluster dispersion. |
+| `bootstrap_ari` | Clustering | Validating cluster stability across bootstrap resamples or random seeds. | Mean pairwise ARI measuring reproducibility of cluster assignments. |
+| `other` | Extension | Only when domain-specific metrics (e.g., `Brier score`, `NDCG`, `C-index`) are needed. | Custom evaluation metrics listed in `custom_metrics`. |
+
+**3. Split & Validation Strategies (`split_strategy`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `stratified_train_test_cv` | Stratified Train/Test + CV | Supervised classification (especially with imbalanced targets). | Hold out a stratified test split first, then tune/validate with `StratifiedKFold` on train only. |
+| `random_train_test_cv` | Random Train/Test + CV | Non-temporal regression or balanced classification. | Hold out a random test split (`random_state=42`) and run `KFold` CV on train only. |
+| `time_based_split` | Chronological Time-Based Split | Datasets with `time_index` where future records must not leak into training. | Partition train before cutoff timestamp and test strictly after cutoff. |
+| `group_kfold` | Group-Aware Split / GroupKFold | Repeated observations per entity (`user`/`account`) that must never span train and test. | Group-disjoint train/test and cross-validation splitting. |
+| `full_sample_inference` | Full-Sample Observational / Experimental Inference | A/B testing or exploratory EDA without out-of-sample prediction models. | Analyze full cleaned dataset while documenting subgroup and randomization balance. |
+| `full_sample_with_bootstrap` | Full-Sample Fit + Bootstrap Resampling | Clustering or unsupervised structure discovery requiring stability validation. | Fit clustering on cleaned scaled data and quantify ARI stability over bootstrap resamples. |
+| `other` | Custom Split Strategy Extension | Only when a specialized validation scheme is required; requires `split_strategy_justification`. | Custom splitting or validation protocol documented in `split_strategy_justification`. |
+
+**4. Assumption Categories (`assumptions_to_check[*].assumption_type`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `sample_ratio_mismatch` | Randomization SRM | A/B experiments and randomized group studies. | Check observed vs expected treatment allocation via chi-square goodness-of-fit. |
+| `covariate_balance` | Pre-Treatment Covariate Balance | Checking whether baseline covariates are evenly distributed across arms. | Verify baseline covariates do not confound treatment assignment. |
+| `normality` | Distribution / Residual Normality | Parametric mean tests or OLS regression inference. | Assess normality (`ShapiroWilk`, skewness) with non-parametric fallback if violated. |
+| `homogeneity_of_variance` | Homogeneity of Variance | Multi-group continuous outcome comparisons. | Check variance equality (`LeveneTest`) with Welch/rank-based fallback. |
+| `no_target_leakage` | Zero Target & Train/Test Leakage | All predictive tasks or datasets with Stage 2 `suspected_leakage` warnings. | Confirm post-outcome variables are dropped and prep transformers fit strictly on train. |
+| `multicollinearity` | Low Predictor Multicollinearity | Stage 2 detects `HIGH_MULTICOLLINEARITY` or using linear/distance models. | Check VIF/correlation structure and fall back to Ridge or feature selection. |
+| `class_imbalance` | Target Class Balance Sufficiency | Classification targets with minority class imbalance. | Use stratified splits, class weights, and `PR-AUC`/`F1` metrics. |
+| `feature_scale_uniformity` | Comparable Feature Scales | Stage 2 reports `SCALE_DISPARITY` before `KMeans`, `PCA`, or regularized linear fits. | Apply `StandardScaler` or `RobustScaler` to prevent large-scale columns from dominating. |
+| `cluster_stability` | Cluster Assignment Stability | All clustering tasks to ensure segments are not seed/sample artifacts. | Validate cluster reproducibility via `bootstrap_ari` and alternative linkage check. |
+| `other` | Custom Assumption Extension | Only when domain-specific assumptions (e.g., proportional hazards, stationarity) apply. | Custom assumption check documented with `justification`. |
+
+</details>
 
 ### Stage 4 — Data Preparation (`rda exec-prep`)
 - **What happens:** The Agent writes a preparation script using `rda.runtime` (`load_raw_dataframe`, `save_prepared_dataframe`, `save_train_test`) and executes it inside `SandboxExecutor`. Before each run, `prepared_data/` is cleared; after exit 0, `rda` computes `PrepDiffSummary` (before/after row & column counts, missing-value delta, SHA-256 of outputs) and `SplitInfo` into `04_prep_result.json`.

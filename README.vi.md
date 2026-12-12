@@ -246,11 +246,123 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 3 — Lập kế hoạch phân tích & Cổng duyệt (`rda submit-plan` → `rda approve-plan` / `rda replan`)
-- **Công việc thực hiện:** Agent phân rã bài toán thành đồ thị thực thi không chu trình **DAG** (`03_plan_v{k}.json`), nêu rõ từng bước (`stage4_prep` / `stage5_execution`), quyết định tiền xử lý, danh sách phương pháp (`selected_methods`), thước đo đánh giá, danh sách giả định cần kiểm tra kèm phương án dự phòng (`assumptions_to_check`), và chiến lược chia tập (`split_strategy`).
+### Stage 3 — Lập kế hoạch phân tích & Cổng duyệt (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
+- **Công việc thực hiện:**
+  1. Agent chạy `rda describe-stage --stage 3 --run <run_id>` (hoặc `--task-type <type>`) để đọc **Danh mục bán mở Giai đoạn 3 (`v1.0`)** đã được tự động lọc gọn theo đúng loại bài toán của Stage 1 cùng **Playbook ghép mặc định**.
+  2. Agent phân rã bài toán thành đồ thị thực thi không chu trình **DAG** (`03_plan_v{k}.json`), gồm các bước (`stage4_prep` / `stage5_execution`), `preprocessing_ops` ánh xạ từ Stage 2, danh sách phương pháp nguyên tử (`selected_methods`), `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + phương án dự phòng), `split_strategy` (+ `split_details`), và `random_state` cố định. Mọi lựa chọn `"other"` đều bắt buộc giải trình/`custom_*`.
+  3. `StageGatekeeper` chặn lỗi phụ thuộc ngược giai đoạn (`stage4_prep` phụ thuộc `stage5_execution`), và `VanillaPolicy` kiểm tra chéo với Stage 1 & Stage 2 (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
   - **Cổng tương tác (`--mode interactive`, mặc định):** Agent dừng tại đây để trình bày tóm tắt `TaskSpec`, `DataProfile` và `AnalysisPlan` cho người dùng; `StageGatekeeper` khóa cứng Stage 4 cho đến khi có `rda approve-plan`.
   - **Chế độ tự chủ (`--mode autonomous`):** Tự động đi tiếp để phục vụ chạy lặp đo độ nhất quán (`pass^k`).
-- **Ý nghĩa:** Đây là điểm phát sinh dao động phương pháp lớn nhất. Ép buộc lập kế hoạch DAG kèm giả định dự phòng (và đồng thuận với người dùng ở chế độ tương tác) giúp loại bỏ kiểu viết code ngẫu hứng và lưu vết được toàn bộ chiến lược trước khi chạy.
+- **Ý nghĩa:** Đây là điểm phát sinh dao động phương pháp lớn nhất. Kết hợp danh mục phương pháp nguyên tử được lọc theo ngữ cảnh, đối soát tự động với Stage 1–2 và cổng duyệt với người dùng giúp giảm mạnh độ lệch giữa các lần chạy mà vẫn giữ lối mở `other` có kiểm soát.
+
+<details>
+<summary><strong>Tham chiếu Danh mục Bán mở Stage 3 (v1.0) — Bấm để mở rộng Playbook & 4 danh mục</strong></summary>
+
+> Danh sách chuẩn do `rda describe-stage --stage 3 [--run <run_id> | --task-type <type>]` cung cấp cho `03_plan_v{k}.json`. Nếu chọn `other` phải đi kèm `justification` / `custom_methods` / `custom_metrics` / `split_strategy_justification`.
+
+**Playbook ghép mặc định (Stage 1 + Stage 2 → Stage 3)**
+1. Luôn đưa các `structured_anomalies` nghiêm trọng từ Stage 2 vào bước tiền xử lý Stage 4 (`DeduplicateRows`, `DropIdAndLeakage`, `NormalizeCategories`, `SimpleImputer`, `StandardScaler`/`RobustScaler`).
+2. Giữ ranh giới Stage 4–Stage 5: làm sạch & chia tập ở Stage 4, còn thử nghiệm độ nhạy (`WinsorizedMeanSensitivity`, `OutlierExclusionSensitivity`, `LogTransformSensitivity`) chạy ở Stage 5.
+3. Với `hypothesis_testing` có `treatment_or_group`: mở đầu bằng `ChiSquareSRM` + `CovariateBalanceCheck`; outcome nhị phân dùng `TwoProportionZTest`/`FisherExactTest`; outcome liên tục bị lệch/nhiều số 0 dùng `ShapiroWilk` + `LeveneTest` → `WelchTTest` + `MannWhitneyU` + `BootstrapCI`.
+4. Với `classification`: dùng `stratified_train_test_cv` (`StratifiedTrainTestSplit`) trước khi `fit` biến đổi; khi có `target_imbalance` luôn ghép `roc_auc`, `pr_auc` và `f1_score`.
+5. Với `regression`: dùng `random_train_test_cv` hoặc `time_based_split`; chạy `VIFCheck` nếu có `high_multicollinearity` và đánh giá bằng `rmse`, `mae`, `r2`.
+6. Với `clustering`: chuẩn hóa (`StandardScaler`/`RobustScaler`) khi có `scale_disparity`, chọn `k` qua `SilhouetteAnalysis` và kiểm tra ổn định với `full_sample_with_bootstrap` (`bootstrap_ari`).
+7. Chỉ dùng `other` khi không có lựa chọn cố định nào phù hợp, luôn kèm giải trình và cố định `random_state=42` cho các bước ngẫu nhiên.
+
+**1. Phương pháp nguyên tử (`selected_methods` / `steps[*].method`)**
+
+| Mã ID | Nhóm | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `DeduplicateRows` | Tiền xử lý & Chia tập | Khi Stage 2 báo `duplicate_rows > 0`. | Xóa các bản ghi trùng lặp chính xác ở Stage 4 kèm ghi nhận biến động số dòng. |
+| `DropIdAndLeakage` | Tiền xử lý & Chia tập | Tập dữ liệu có cột `identifier`, `drop_candidate`, hoặc `potential_leakage`. | Loại bỏ cột định danh và cột rò rỉ hậu kiểm trước khi chia tập/huấn luyện. |
+| `NormalizeCategories` | Tiền xử lý & Chia tập | Khi Stage 2 phát hiện `STRING_WHITESPACE_OR_CASING` hoặc `type_or_format_mismatch`. | Cắt khoảng trắng, chuẩn hóa chữ hoa/thường và hợp nhất nhãn phân loại. |
+| `SimpleImputer` | Tiền xử lý & Chia tập | Đặc trưng có `missing_values` cần điền khuyết (chỉ `fit` trên tập `train` nếu học có giám sát). | Điền trung vị cho biến số và giá trị phổ biến nhất cho biến phân loại. |
+| `StandardScaler` | Tiền xử lý & Chia tập | Mô hình dựa trên khoảng cách/tuyến tính có `scale_disparity` (chỉ `fit` trên `train`). | Chuẩn hóa Z-score về trung bình 0 và phương sai 1. |
+| `RobustScaler` | Tiền xử lý & Chia tập | Khi có `scale_disparity` đi kèm lệch phân phối nặng hoặc nhiều ngoại lai. | Chuẩn hóa thang đo theo trung vị và khoảng tứ phân vị IQR. |
+| `OneHotEncoder` | Tiền xử lý & Chia tập | Biến danh nghĩa ít/vừa nhãn cần mã hóa sang số (`fit` trên `train` nếu có giám sát). | Mã hóa nhị phân one-hot kèm `handle_unknown='ignore'`. |
+| `StratifiedTrainTestSplit` | Tiền xử lý & Chia tập | Bài toán phân loại có giám sát (đặc biệt khi `target_imbalance`), đặt `random_state=42`. | Chia tập `train`/`test` giữ nguyên tỷ lệ lớp nhãn mục tiêu. |
+| `RandomTrainTestSplit` | Tiền xử lý & Chia tập | Bài toán hồi quy không phụ thuộc thứ tự thời gian, đặt `random_state=42`. | Chia ngẫu nhiên đều thành tập huấn luyện và tập kiểm tra giữ lại. |
+| `TimeBasedSplit` | Tiền xử lý & Chia tập | Có cột `time_index` dự đoán tương lai từ dữ liệu quá khứ. | Chia theo mốc thời gian sao cho tập test luôn xảy ra sau tập train. |
+| `ChiSquareSRM` | Giả định & Cân bằng | Mọi thử nghiệm A/B hoặc nghiên cứu đối chứng có `treatment_or_group`. | Kiểm định Chi-square goodness-of-fit phát hiện lệch tỷ lệ phân bổ nhánh (SRM). |
+| `CovariateBalanceCheck` | Giả định & Cân bằng | Kiểm tra các biến nền trước can thiệp có cân bằng giữa các nhánh hay không. | So sánh phân bố biến nền giữa các nhóm qua Chi-square hoặc Mann-Whitney. |
+| `ShapiroWilk` | Giả định & Cân bằng | Trước khi tin dùng kiểm định tham số cỡ mẫu nhỏ hoặc giả định chuẩn phần dư. | Kiểm định độ lệch chuẩn hóa (normality) của mẫu số hoặc phần dư. |
+| `LeveneTest` | Giả định & Cân bằng | Khi so sánh biến liên tục giữa hai hay nhiều nhóm. | Kiểm tra tính đồng nhất phương sai để chọn Welch hay pooled variance. |
+| `VIFCheck` | Giả định & Cân bằng | Khi Stage 2 báo `high_multicollinearity` giữa các biến dự báo tuyến tính/logistic. | Đo hệ số phóng đại phương sai VIF trước khi diễn giải hệ số mô hình. |
+| `TwoProportionZTest` | Kiểm định & Độ nhạy | So sánh tỷ lệ chuyển đổi/nhị phân giữa hai nhánh đủ cỡ mẫu. | Kiểm định Z tiệm cận cho chênh lệch hai tỷ lệ độc lập. |
+| `ChiSquareTest` | Kiểm định & Độ nhạy | Kiểm tra tính độc lập giữa các biến phân loại hoặc từ 2 nhóm trở lên. | Kiểm định Chi-square trên bảng tần số chéo. |
+| `FisherExactTest` | Kiểm định & Độ nhạy | Bảng 2x2 tần số nhỏ hoặc chạy đối chứng song hành với `TwoProportionZTest`. | Tính p-value chính xác siêu bội cho bảng ngẫu nhiên 2x2. |
+| `WelchTTest` | Kiểm định & Độ nhạy | So sánh trung bình hai nhóm không cần giả định phương sai bằng nhau. | Kiểm định t Welch hai mẫu với phương sai khác biệt. |
+| `MannWhitneyU` | Kiểm định & Độ nhạy | Phân phối lệch nặng, nhiều số 0, thứ bậc hoặc nhiều ngoại lai. | Kiểm định phi tham số dựa trên thứ hạng, bền vững trước đuôi dài. |
+| `BootstrapCI` | Kiểm định & Độ nhạy | Ước lượng khoảng tin cậy cho trung bình lệch hoặc mức nâng tương đối (`random_state=42`). | Tính khoảng tin cậy bằng phương pháp lấy mẫu lại bootstrap. |
+| `PermutationTest` | Kiểm định & Độ nhạy | Kiểm chứng độ nhạy phi phân phối cho chênh lệch trung bình/trung vị (`random_state=42`). | Hoán vị ngẫu nhiên nhãn nhóm để ước lượng p-value thực nghiệm hai phía. |
+| `WinsorizedMeanSensitivity` | Kiểm định & Độ nhạy | Biến liên tục có giá trị cực đoan (chạy tại Stage 5). | Đánh giá lại khác biệt nhóm sau khi chặn ngưỡng phân vị (vd. bách phân vị 99). |
+| `OutlierExclusionSensitivity` | Kiểm định & Độ nhạy | Kiểm chứng xem kết luận có phụ thuộc vào vài điểm ngoại lai hay không (Stage 5). | So sánh kết quả chính khi có và không có các quan sát ngoại lai. |
+| `LogTransformSensitivity` | Kiểm định & Độ nhạy | Biến tài chính/thời lượng dương lệch phải nặng hoặc nhiều số 0 (Stage 5). | Chạy kiểm định đối chiếu trên thang đo `log1p`. |
+| `HolmBonferroni` | Kiểm định & Độ nhạy | Khi kiểm định đồng thời nhiều chỉ số hoặc nhiều phân nhóm con. | Hiệu chỉnh p-value theo quy tắc bậc thang Holm-Bonferroni kiểm soát FWER. |
+| `LogisticRegression` | Mô hình có giám sát | Mô hình tuyến tính dễ diễn giải làm baseline cho phân loại. | Hồi quy logistic điều chuẩn xuất xác suất và log-odds dễ giải thích. |
+| `RandomForestClassifier` | Mô hình có giám sát | Phân loại phi tuyến bắt tương tác biến bảng (`random_state=42`). | Tập hợp cây quyết định bagging bền vững với thang đo đơn điệu và ngoại lai. |
+| `GradientBoostingClassifier` | Mô hình có giám sát | Mô hình cây tăng cường độ chính xác cao cho phân loại bảng (`random_state=42`). | Bộ phân loại Gradient Boosting học tuần tự giảm sai số phần dư. |
+| `RidgeRegression` | Mô hình có giám sát | Hồi quy tuyến tính dễ diễn giải, ổn định khi có đa cộng tuyến. | Hồi quy OLS có phạt L2 giúp co hệ số các biến tương quan cao. |
+| `RandomForestRegressor` | Mô hình có giám sát | Hồi quy phi tuyến dữ liệu bảng bền với phân phối lệch (`random_state=42`). | Mô hình rừng ngẫu nhiên dự đoán giá trị liên tục không cần giả định tuyến tính. |
+| `PermutationImportance` | Mô hình có giám sát | Khi Stage 1 yêu cầu `feature_importance_ranking` (`random_state=42`). | Đo mức sụt giảm hiệu năng trên tập test/CV khi xáo trộn từng đặc trưng. |
+| `DescriptiveSummaryStats` | Phân cụm & EDA | Tính bảng mô tả theo tầng, trung vị/IQR, tương quan Spearman/Pearson trong EDA. | Tổng hợp mô tả phân phối và tương quan phi nhân quả. |
+| `KMeans` | Phân cụm & EDA | Phân nhóm dữ liệu số đã chuẩn hóa thành k cụm hình cầu (`random_state=42`). | Thuật toán phân cụm theo tâm cụm k-means. |
+| `HierarchicalClustering` | Phân cụm & EDA | Đối chiếu cấu trúc cụm theo liên kết phân cấp với KMeans. | Phân cụm phân cấp tích tụ (vd. Ward linkage) không phụ thuộc hạt giống tâm. |
+| `SilhouetteAnalysis` | Phân cụm & EDA | Chọn số cụm tối ưu k và đánh giá độ tách biệt/liên kết cụm. | Đánh giá Silhouette, Davies-Bouldin và Calinski-Harabasz theo các mức k. |
+| `PCA` | Phân cụm & EDA | Khám phá cấu trúc đa cộng tuyến hoặc các trục phương sai chính sau chuẩn hóa. | Phép chiếu trực giao tuyến tính tóm tắt phương sai giải thích được. |
+| `other` | Mở rộng tùy biến | Chỉ dùng khi không có phương pháp Stage 3 nào phù hợp (vd. `CoxPH`, `LightGBM`, `DBSCAN`); bắt buộc giải trình. | Phương pháp chuyên biệt ghi trong `custom_methods` hoặc `custom_method_name` kèm `justification`. |
+
+**2. Thước đo đánh giá (`evaluation_metrics`)**
+
+| Mã ID | Phạm vi | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `roc_auc` | Phân loại | Đánh giá khả năng phân tách độc lập ngưỡng cho phân loại nhị phân. | Diện tích dưới đường cong ROC. |
+| `pr_auc` | Phân loại | Bắt buộc nên dùng khi `target_imbalance` làm ROC-AUC lạc quan giả tạo. | Diện tích dưới đường cong Precision-Recall. |
+| `f1_score` | Phân loại | Cân bằng precision và recall tại ngưỡng quyết định khi lớp lệch. | Trung bình điều hòa giữa Precision và Recall. |
+| `precision` | Phân loại | Khi chi phí báo nhầm dương tính giả cao. | Tỷ lệ dự đoán dương tính là đúng thực tế. |
+| `recall` | Phân loại | Khi bỏ sót ca dương tính (vd. churn/gian lận) gây tốn kém. | Tỷ lệ ca dương tính thật được phát hiện đúng. |
+| `accuracy` | Phân loại | Chỉ dùng khi các lớp cân bằng (không dùng đơn lẻ nếu có `target_imbalance`). | Tỷ lệ dự đoán đúng trên toàn bộ mẫu. |
+| `rmse` | Hồi quy | Thước đo hồi quy tiêu chuẩn nhấn mạnh sai số lớn. | Căn bậc hai sai số toàn phương trung bình. |
+| `mae` | Hồi quy | Thước đo hồi quy bền vững khi biến mục tiêu có đuôi dài/ngoại lai. | Sai số tuyệt đối trung bình trên đúng đơn vị gốc. |
+| `r2` | Hồi quy | Định lượng tỷ lệ phương sai giải thích được trên tập kiểm tra giữ lại. | Hệ số xác định R^2. |
+| `p_value` | Kiểm định / EDA | Mọi kiểm định giả thuyết thống kê và kiểm tra SRM/cân bằng. | Xác suất quan sát thống kê cực đoan ít nhất bằng thực tế dưới H0. |
+| `effect_size_abs` | Kiểm định / EDA | Định lượng độ lớn thực tiễn (chênh lệch tuyệt đối tỷ lệ hoặc trung bình). | Hiệu số trực tiếp giữa nhóm can thiệp và đối chứng. |
+| `effect_size_rel` | Kiểm định giả thuyết | Báo cáo mức tăng trưởng tương đối (%) so với nhóm chuẩn. | Tỷ lệ thay đổi tương đối (`(treatment - control) / control`). |
+| `confidence_interval` | Kiểm định / Hồi quy | Đính kèm biên độ bất định cùng ước lượng điểm. | Khoảng tin cậy 95% quanh hiệu ứng ước lượng. |
+| `silhouette_score` | Phân cụm | Thước đo chính đánh giá độ tách biệt/gắn kết cụm để chọn k. | Điểm Silhouette trung bình trong đoạn `[-1, 1]`. |
+| `davies_bouldin` | Phân cụm | Thước đo phụ kiểm tra chất lượng cụm (càng nhỏ càng tách biệt). | Tỷ số tương đồng trung bình giữa mỗi cụm với cụm gần nhất. |
+| `calinski_harabasz` | Phân cụm | Tiêu chí tỷ số phương sai đánh giá độ cô đặc cụm lồi (càng cao càng tốt). | Tỷ lệ phân tán giữa các cụm trên phân tán nội cụm. |
+| `bootstrap_ari` | Phân cụm | Kiểm chứng độ ổn định cụm qua nhiều lần lấy mẫu bootstrap/đổi seed. | Chỉ số Rand hiệu chỉnh (ARI) trung bình đo mức lặp lại phân cụm. |
+| `other` | Mở rộng tùy biến | Chỉ dùng khi cần thước đo đặc thù ngoài danh sách (vd. `Brier score`, `NDCG`, `C-index`). | Thước đo bổ sung liệt kê trong `custom_metrics`. |
+
+**3. Chiến lược chia tập & Xác thực (`split_strategy`)**
+
+| Mã ID | Chiến lược | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `stratified_train_test_cv` | Chia tập phân tầng + CV | Phân loại có giám sát (đặc biệt khi lớp mục tiêu lệch). | Giữ lại tập test phân tầng trước, sau đó chạy `StratifiedKFold` chỉ trên tập train. |
+| `random_train_test_cv` | Chia ngẫu nhiên + CV | Hồi quy không phụ thuộc thời gian hoặc phân loại cân bằng. | Giữ lại tập test ngẫu nhiên (`random_state=42`) và chạy `KFold` trên tập train. |
+| `time_based_split` | Chia theo mốc thời gian | Dữ liệu có `time_index` không được rò rỉ tương lai vào quá khứ. | Tách train trước mốc cắt thời gian và test hoàn toàn sau mốc cắt. |
+| `group_kfold` | Chia tách theo thực thể nhóm | Thực thể (`user`/`account`) lặp nhiều dòng không được xuất hiện ở cả train lẫn test. | Chia tập tách rời hoàn toàn giữa các nhóm thực thể. |
+| `full_sample_inference` | Suy luận trên toàn bộ mẫu sạch | Kiểm định A/B hoặc EDA khám phá không huấn luyện mô hình dự báo ngoài mẫu. | Phân tích toàn bộ tập đã làm sạch kèm kiểm tra cân bằng và SRM. |
+| `full_sample_with_bootstrap` | Toàn mẫu + Bootstrap ổn định | Phân cụm hoặc khám phá cấu trúc không giám sát cần kiểm định độ ổn định. | Huấn luyện cụm trên dữ liệu đã chuẩn hóa và đo ARI qua các mẫu bootstrap. |
+| `other` | Chiến lược tùy biến (Mở rộng) | Chỉ dùng khi cần sơ đồ xác thực đặc thù; bắt buộc ghi `split_strategy_justification`. | Quy trình chia tập/xác thực tùy chỉnh có giải trình. |
+
+**4. Nhóm giả định cần kiểm chứng (`assumptions_to_check[*].assumption_type`)**
+
+| Mã ID | Giả định | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `sample_ratio_mismatch` | Lệch tỷ lệ mẫu (SRM) | Thử nghiệm A/B và nghiên cứu phân nhóm ngẫu nhiên. | Kiểm tra tỷ lệ phân bổ thực tế so với kỳ vọng bằng Chi-square. |
+| `covariate_balance` | Cân bằng biến nền trước can thiệp | Kiểm tra các nhánh thử nghiệm có cân bằng biến nền hay không. | Xác minh biến nền không gây nhiễu phân bổ nhóm. |
+| `normality` | Phân phối chuẩn / Phần dư chuẩn | Kiểm định trung bình tham số hoặc hồi quy OLS. | Kiểm tra độ chuẩn (`ShapiroWilk`, độ lệch) kèm phương án phi tham số dự phòng. |
+| `homogeneity_of_variance` | Đồng nhất phương sai | So sánh chỉ số liên tục giữa nhiều nhóm. | Kiểm tra bằng `LeveneTest` với phương án dự phòng Welch/rank test. |
+| `no_target_leakage` | Không rò rỉ mục tiêu & train/test | Mọi bài toán dự báo hoặc dữ liệu có cảnh báo `suspected_leakage`. | Xác nhận đã loại bỏ biến hậu kiểm và chỉ `fit` biến đổi trên tập train. |
+| `multicollinearity` | Đa cộng tuyến thấp | Khi Stage 2 báo `HIGH_MULTICOLLINEARITY` hoặc dùng mô hình tuyến tính/khoảng cách. | Kiểm tra VIF/tương quan và dự phòng bằng Ridge hoặc chọn biến. |
+| `class_imbalance` | Độ cân bằng lớp mục tiêu | Phân loại có lớp thiểu số bị lệch. | Dùng chia tập phân tầng, trọng số lớp và thước đo `PR-AUC`/`F1`. |
+| `feature_scale_uniformity` | Đồng đều thang đo đặc trưng | Khi Stage 2 báo `SCALE_DISPARITY` trước `KMeans`, `PCA` hoặc hồi quy điều chuẩn. | Dùng `StandardScaler` hoặc `RobustScaler` tránh một cột lấn át khoảng cách. |
+| `cluster_stability` | Độ ổn định phân cụm | Mọi bài toán phân cụm để chắc chắn cụm không do nhiễu khởi tạo ngẫu nhiên. | Kiểm chứng độ lặp lại cụm qua `bootstrap_ari` và phương pháp liên kết khác. |
+| `other` | Giả định khác (Mở rộng) | Chỉ dùng cho giả định chuyên biệt ngoài danh sách (vd. proportional hazards, tính dừng). | Kiểm tra giả định tùy biến kèm `justification`. |
+
+</details>
 
 ### Stage 4 — Tiền xử lý & Chuẩn bị dữ liệu (`rda exec-prep`)
 - **Công việc thực hiện:** Agent viết script Python sử dụng `rda.runtime` (`load_raw_dataframe`, `save_prepared_dataframe`, `save_train_test`) và thực thi trong `SandboxExecutor`. Thư mục `prepared_data/` được làm sạch trước mỗi lần chạy; khi chạy thành công, `rda` tự động tính `PrepDiffSummary` (biến động số dòng/cột, tổng giá trị thiếu trước–sau, mã SHA-256 các file đầu ra) và `SplitInfo` lưu vào `04_prep_result.json`.
