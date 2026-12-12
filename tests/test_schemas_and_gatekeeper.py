@@ -91,3 +91,33 @@ def test_replan_cap_enforced(tmp_path: Path) -> None:
 
     with pytest.raises(GatekeeperError, match="Bounded replan limit reached"):
         StageGatekeeper.check_replan_allowed(mgr)
+
+
+def test_plan_approval_gate_interactive_vs_autonomous(tmp_path: Path) -> None:
+    mgr_inter, _ = _init_test_run(tmp_path, "inter_gate")
+    mgr_inter.mark_stage_completed("stage1_task")
+    mgr_inter.mark_stage_completed("stage2_profile")
+    mgr_inter.mark_stage_completed("stage3_plan")
+    mgr_inter.manifest.plan_version = 1
+    mgr_inter.save_manifest()
+
+    with pytest.raises(GatekeeperError, match="has not been approved by the user"):
+        StageGatekeeper.require_plan_approved(mgr_inter)
+
+    mgr_inter.manifest.approved_plan_version = 1
+    mgr_inter.save_manifest()
+    StageGatekeeper.require_plan_approved(mgr_inter)
+
+    mgr_auto = RunManager.create(
+        run_id="auto_gate",
+        dataset_path=CHURN_CSV,
+        query="Autonomous gate test",
+        execution_mode="autonomous",
+        runs_dir=tmp_path,
+    )
+    mgr_auto.mark_stage_completed("stage1_task")
+    mgr_auto.mark_stage_completed("stage2_profile")
+    mgr_auto.mark_stage_completed("stage3_plan")
+    mgr_auto.manifest.plan_version = 1
+    mgr_auto.save_manifest()
+    StageGatekeeper.require_plan_approved(mgr_auto)

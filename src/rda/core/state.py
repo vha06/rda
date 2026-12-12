@@ -8,7 +8,7 @@ import json
 import math
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -117,6 +117,7 @@ class RunManager:
         dataset_path: Path,
         query: str,
         policy: str = "vanilla",
+        execution_mode: Literal["interactive", "autonomous"] = "interactive",
         max_replans: int = 2,
         runs_dir: Path = DEFAULT_RUNS_DIR,
     ) -> RunManager:
@@ -146,6 +147,7 @@ class RunManager:
             updated_at=now,
             query=query,
             policy=policy,
+            execution_mode=execution_mode,
             raw_dataset_filename=dataset_path.name,
             raw_dataset_sha256=dataset_hash,
             current_stage="stage0_ingest",

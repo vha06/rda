@@ -165,7 +165,7 @@ def run_prep_script(
     timeout_sec: int = 120,
 ) -> tuple[PrepResult, AttemptRecord, list[str]]:
     """Execute Stage 4 data preparation script in sandbox and record diff + attempt history."""
-    StageGatekeeper.require_stages(run_mgr, ["stage3_plan"])
+    StageGatekeeper.require_plan_approved(run_mgr)
 
     run_mgr.manifest.prep_attempts += 1
     attempt_num = run_mgr.manifest.prep_attempts

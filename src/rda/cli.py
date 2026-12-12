@@ -80,18 +80,28 @@ def init_run(
     query: str = typer.Option(..., "--query", help="User analytical query"),
     run_id: str = typer.Option(..., "--run-id", help="Unique identifier for this run"),
     policy: str = typer.Option("vanilla", "--policy", help="Reliability policy name"),
+    mode: str = typer.Option(
+        "interactive",
+        "--mode",
+        help="Execution mode: 'interactive' (requires user plan approval) or 'autonomous' (benchmark mode)",
+    ),
     max_replans: int = typer.Option(2, "--max-replans", help="Maximum bounded replans allowed"),
     runs_dir: Path = typer.Option(DEFAULT_RUNS_DIR, "--runs-dir", help="Base runs directory"),
     json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
 ) -> None:
     """Stage 0: Initialize an isolated run, hash raw dataset, and extract deterministic schema."""
     try:
+        if mode not in {"interactive", "autonomous"}:
+            raise ValueError(
+                f"Invalid execution mode '{mode}'. Choose 'interactive' or 'autonomous'."
+            )
         get_policy(policy)
         run_mgr = RunManager.create(
             run_id=run_id,
             dataset_path=dataset,
             query=query,
             policy=policy,
+            execution_mode=mode,  # type: ignore[arg-type]
             max_replans=max_replans,
             runs_dir=runs_dir,
         )
@@ -110,20 +120,25 @@ def init_run(
                 status="success",
                 artifact_path="00_raw_schema.json",
                 artifact_sha256=schema_hash,
-                details={"n_rows": raw_schema.n_rows, "n_cols": raw_schema.n_cols},
+                details={
+                    "n_rows": raw_schema.n_rows,
+                    "n_cols": raw_schema.n_cols,
+                    "execution_mode": mode,
+                },
             )
         )
         payload = {
             "run_id": run_id,
             "run_dir": str(run_mgr.run_dir),
             "policy": policy,
+            "execution_mode": mode,
             "raw_schema": raw_schema.model_dump(),
         }
         _emit(
             payload,
             json_out,
             [
-                f"[Stage 0] Initialized run '{run_id}' at {run_mgr.run_dir}",
+                f"[Stage 0] Initialized run '{run_id}' at {run_mgr.run_dir} (mode={mode}, policy={policy})",
                 f"Dataset: {raw_schema.dataset_filename} ({raw_schema.n_rows} rows x {raw_schema.n_cols} cols)",
                 f"Columns: {[c.name for c in raw_schema.columns]}",
                 "Saved: 00_raw_schema.json",
@@ -148,10 +163,10 @@ def status(
             payload,
             json_out,
             [
-                f"Run ID: {m.run_id} | Status: {m.status} | Policy: {m.policy}",
+                f"Run ID: {m.run_id} | Status: {m.status} | Policy: {m.policy} | Mode: {m.execution_mode}",
                 f"Current stage: {m.current_stage}",
                 f"Completed stages: {m.completed_stages}",
-                f"Plan version: v{m.plan_version} | Replans: {m.replan_count}/{m.max_replans}",
+                f"Plan version: v{m.plan_version} (approved: v{m.approved_plan_version}) | Replans: {m.replan_count}/{m.max_replans}",
                 f"Attempts: prep={m.prep_attempts}, analysis={m.analysis_attempts}",
             ],
         )
@@ -430,13 +445,15 @@ def submit_plan(
             )
         )
         payload = {"plan": plan.model_dump(), "warnings": p_res.warnings}
-        _emit(
-            payload,
-            json_out,
-            [
-                f"[Stage 3] Saved 03_plan_v1.json ({len(plan.steps)} DAG steps, methods={plan.selected_methods})",
-            ],
-        )
+        summary_lines = [
+            f"[Stage 3] Saved 03_plan_v1.json ({len(plan.steps)} DAG steps, methods={plan.selected_methods})",
+        ]
+        if run_mgr.manifest.execution_mode == "interactive":
+            summary_lines.append(
+                f"[Approval Required] Present TaskSpec, DataProfile, and AnalysisPlan to the user, "
+                f"then run 'rda approve-plan --run {run}' after confirmation."
+            )
+        _emit(payload, json_out, summary_lines)
     except Exception as exc:
         _fail("Stage 3 submit-plan failed", exc)
 
@@ -503,16 +520,70 @@ def replan(
             "plan": plan.model_dump(),
             "warnings": p_res.warnings,
         }
+        summary_lines = [
+            f"[Stage 3 Re-plan] Created {plan_filename} (replan {run_mgr.manifest.replan_count}/{run_mgr.manifest.max_replans})",
+            f"Trigger: {trig.source_stage} -> {trig.reason_category}",
+        ]
+        if run_mgr.manifest.execution_mode == "interactive":
+            summary_lines.append(
+                f"[Approval Required] Present revised plan v{new_version} and trigger to the user, "
+                f"then run 'rda approve-plan --run {run}' after confirmation."
+            )
+        _emit(payload, json_out, summary_lines)
+    except Exception as exc:
+        _fail("Stage 3 replan failed", exc)
+
+
+@app.command("approve-plan")
+def approve_plan(
+    run: str = typer.Option(..., "--run", help="Run ID"),
+    note: str | None = typer.Option(None, "--note", help="Optional user confirmation note"),
+    runs_dir: Path = typer.Option(DEFAULT_RUNS_DIR, "--runs-dir", help="Base runs directory"),
+    json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
+) -> None:
+    """Stage 3 Gate: Record explicit user approval for the active AnalysisPlan version."""
+    try:
+        run_mgr = RunManager.load(run_id=run, runs_dir=runs_dir)
+        StageGatekeeper.require_stages(run_mgr, ["stage3_plan"])
+        if run_mgr.manifest.plan_version < 1:
+            raise GatekeeperError("No AnalysisPlan submitted yet; run 'rda submit-plan' first.")
+
+        active_ver = run_mgr.manifest.plan_version
+        run_mgr.manifest.approved_plan_version = active_ver
+        run_mgr.manifest.plan_approval_note = note
+        run_mgr.save_manifest()
+
+        plan_filename = f"03_plan_v{active_ver}.json"
+        run_mgr.append_trace(
+            TraceEvent(
+                timestamp=utc_now_iso(),
+                run_id=run,
+                stage="stage3_plan",
+                action="approve_plan",
+                status="success",
+                artifact_path=plan_filename,
+                details={
+                    "approved_plan_version": active_ver,
+                    "execution_mode": run_mgr.manifest.execution_mode,
+                    "note": note,
+                },
+            )
+        )
+        payload = {
+            "run_id": run,
+            "execution_mode": run_mgr.manifest.execution_mode,
+            "approved_plan_version": active_ver,
+            "note": note,
+        }
         _emit(
             payload,
             json_out,
             [
-                f"[Stage 3 Re-plan] Created {plan_filename} (replan {run_mgr.manifest.replan_count}/{run_mgr.manifest.max_replans})",
-                f"Trigger: {trig.source_stage} -> {trig.reason_category}",
+                f"[Stage 3 Approved] User approved {plan_filename} (mode={run_mgr.manifest.execution_mode}).",
             ],
         )
     except Exception as exc:
-        _fail("Stage 3 replan failed", exc)
+        _fail("Stage 3 approve-plan failed", exc)
 
 
 @app.command("exec-prep")

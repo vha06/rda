@@ -88,7 +88,21 @@ class StageGatekeeper:
             )
 
     @staticmethod
+    def require_plan_approved(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_stages(run_mgr, ["stage3_plan"])
+        if run_mgr.manifest.execution_mode == "interactive":
+            if run_mgr.manifest.approved_plan_version != run_mgr.manifest.plan_version:
+                raise GatekeeperError(
+                    f"Plan v{run_mgr.manifest.plan_version} has not been approved by the user yet "
+                    f"(execution_mode='interactive', approved_plan_version="
+                    f"v{run_mgr.manifest.approved_plan_version}). Present TaskSpec, DataProfile, "
+                    f"and AnalysisPlan to the user for confirmation, then run "
+                    f"'rda approve-plan --run {run_mgr.manifest.run_id}'."
+                )
+
+    @staticmethod
     def require_prep_success(run_mgr: RunManager) -> None:
+        StageGatekeeper.require_plan_approved(run_mgr)
         StageGatekeeper.require_stages(run_mgr, ["stage3_plan", "stage4_prep"])
         if not run_mgr.artifact_exists("04_prep_result.json"):
             raise GatekeeperError("Stage 4 artifact '04_prep_result.json' is missing.")

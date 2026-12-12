@@ -41,11 +41,14 @@ class RunManifest(BaseModel):
     updated_at: str
     query: str
     policy: str = "vanilla"
+    execution_mode: Literal["interactive", "autonomous"] = "interactive"
     raw_dataset_filename: str
     raw_dataset_sha256: str
     current_stage: StageName = "stage0_ingest"
     completed_stages: list[StageName] = Field(default_factory=list)
     plan_version: int = 0
+    approved_plan_version: int = 0
+    plan_approval_note: str | None = None
     replan_count: int = 0
     max_replans: int = 2
     prep_attempts: int = 0

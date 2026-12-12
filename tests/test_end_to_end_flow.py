@@ -38,6 +38,8 @@ def _run_full_pipeline(
             "Predict customer churn without leakage",
             "--run-id",
             run_id,
+            "--mode",
+            "autonomous",
             "--runs-dir",
             str(runs_dir),
         ],
@@ -422,3 +424,212 @@ def test_ad_hoc_inspect_baseline_mode(tmp_path: Path) -> None:
     )
     assert res_ins.exit_code == 0, res_ins.output
     assert "shape: (800, 9)" in res_ins.output
+
+
+def test_interactive_mode_plan_approval_and_replan_gate(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    work = tmp_path / "scripts_interactive"
+    work.mkdir(parents=True, exist_ok=True)
+    run_id = "interactive_run"
+
+    # Stage 0 (default --mode is interactive)
+    res0 = runner.invoke(
+        app,
+        [
+            "init-run",
+            "--dataset",
+            str(CHURN_CSV),
+            "--query",
+            "Interactive approval gate check",
+            "--run-id",
+            run_id,
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res0.exit_code == 0, res0.output
+    assert "mode=interactive" in res0.output
+
+    # Stage 1
+    spec_file = _write_json(
+        work / "spec.json",
+        {
+            "objective": "Predict churn",
+            "task_type": "classification",
+            "target_column": "churned",
+            "feature_columns": ["age", "tenure_months"],
+            "completion_criteria": ["Report ROC-AUC"],
+        },
+    )
+    assert (
+        runner.invoke(
+            app,
+            ["submit-task-spec", "--run", run_id, "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+        ).exit_code
+        == 0
+    )
+
+    # Stage 2
+    assert (
+        runner.invoke(
+            app,
+            ["profile-data", "--run", run_id, "--runs-dir", str(runs_dir)],
+        ).exit_code
+        == 0
+    )
+    prof_file = _write_json(
+        work / "profile.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready for clean split.",
+        },
+    )
+    assert (
+        runner.invoke(
+            app,
+            ["submit-profile", "--run", run_id, "--input", str(prof_file), "--runs-dir", str(runs_dir)],
+        ).exit_code
+        == 0
+    )
+
+    # Stage 3 v1
+    plan_v1 = _write_json(
+        work / "plan_v1.json",
+        {
+            "strategy_summary": "Clean and split 80/20",
+            "steps": [
+                {
+                    "step_id": "prep",
+                    "stage_target": "stage4_prep",
+                    "description": "Prep",
+                    "method": "split",
+                    "depends_on": [],
+                }
+            ],
+            "selected_methods": ["LogisticRegression"],
+            "split_strategy": "80/20 stratified",
+        },
+    )
+    res3 = runner.invoke(
+        app,
+        ["submit-plan", "--run", run_id, "--input", str(plan_v1), "--runs-dir", str(runs_dir)],
+    )
+    assert res3.exit_code == 0, res3.output
+    assert "Approval Required" in res3.output
+
+    prep_py = work / "prep.py"
+    prep_py.write_text(
+        "from rda.runtime import load_raw_dataframe, save_prepared_dataframe\n"
+        "df = load_raw_dataframe().drop_duplicates()\n"
+        "save_prepared_dataframe(df)\n",
+        encoding="utf-8",
+    )
+
+    # Stage 4 must be BLOCKED before user approval
+    blocked_prep = runner.invoke(
+        app,
+        ["exec-prep", "--run", run_id, "--script", str(prep_py), "--runs-dir", str(runs_dir)],
+    )
+    assert blocked_prep.exit_code != 0
+    assert "has not been approved" in blocked_prep.output
+
+    # Approve plan v1
+    app1 = runner.invoke(
+        app,
+        [
+            "approve-plan",
+            "--run",
+            run_id,
+            "--note",
+            "User approved v1",
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert app1.exit_code == 0, app1.output
+
+    # Stage 4 now succeeds
+    ok_prep_v1 = runner.invoke(
+        app,
+        ["exec-prep", "--run", run_id, "--script", str(prep_py), "--runs-dir", str(runs_dir)],
+    )
+    assert ok_prep_v1.exit_code == 0, ok_prep_v1.output
+
+    # Replan to v2 -> requires re-approval in interactive mode
+    trig_file = _write_json(
+        work / "trigger.json",
+        {
+            "source_stage": "stage4_prep",
+            "reason_category": "methodological_issue",
+            "evidence_summary": "Switch to v2 plan",
+        },
+    )
+    plan_v2 = _write_json(
+        work / "plan_v2.json",
+        {
+            "strategy_summary": "Updated v2 plan",
+            "steps": [
+                {
+                    "step_id": "prep",
+                    "stage_target": "stage4_prep",
+                    "description": "Prep v2",
+                    "method": "split",
+                    "depends_on": [],
+                }
+            ],
+            "selected_methods": ["RandomForestClassifier"],
+            "split_strategy": "80/20 stratified",
+        },
+    )
+    res_replan = runner.invoke(
+        app,
+        [
+            "replan",
+            "--run",
+            run_id,
+            "--trigger",
+            str(trig_file),
+            "--input",
+            str(plan_v2),
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert res_replan.exit_code == 0, res_replan.output
+    assert "Approval Required" in res_replan.output
+
+    blocked_prep_v2 = runner.invoke(
+        app,
+        ["exec-prep", "--run", run_id, "--script", str(prep_py), "--runs-dir", str(runs_dir)],
+    )
+    assert blocked_prep_v2.exit_code != 0
+    assert "has not been approved" in blocked_prep_v2.output
+
+    app2 = runner.invoke(
+        app,
+        [
+            "approve-plan",
+            "--run",
+            run_id,
+            "--note",
+            "User approved v2",
+            "--runs-dir",
+            str(runs_dir),
+        ],
+    )
+    assert app2.exit_code == 0, app2.output
+
+    ok_prep_v2 = runner.invoke(
+        app,
+        ["exec-prep", "--run", run_id, "--script", str(prep_py), "--runs-dir", str(runs_dir)],
+    )
+    assert ok_prep_v2.exit_code == 0, ok_prep_v2.output
+
+    trace_lines = [
+        json.loads(line)
+        for line in (runs_dir / run_id / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    approve_events = [e for e in trace_lines if e["action"] == "approve_plan"]
+    assert [e["details"]["approved_plan_version"] for e in approve_events] == [1, 2]
