@@ -144,11 +144,39 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     # Stage 3 comparison
     s3_items = [r["stage3"] for r in runs_data if r["stage3"] is not None]
     method_sets = [set(item.get("selected_methods", [])) for item in s3_items]
+    metric_sets = [
+        set(item.get("evaluation_metrics", []))
+        for item in s3_items
+        if item.get("evaluation_metrics")
+    ]
+    split_strategies = [
+        item.get("split_strategy")
+        for item in s3_items
+        if item.get("split_strategy") is not None
+    ]
+    prep_op_sets = [
+        set(item.get("preprocessing_ops", []))
+        for item in s3_items
+        if item.get("preprocessing_ops")
+    ]
+    assumption_sets = [
+        {
+            a.get("assumption_type") or a.get("assumption")
+            for a in item.get("assumptions_to_check", [])
+            if a.get("assumption_type") or a.get("assumption")
+        }
+        for item in s3_items
+        if item.get("assumptions_to_check")
+    ]
     step_counts = [len(item.get("steps", [])) for item in s3_items]
     replan_counts = [r["manifest"].get("replan_count", 0) for r in runs_data]
     stage3_summary = {
         "runs_present": len(s3_items),
         "selected_methods_jaccard": _mean_pairwise_jaccard(method_sets),
+        "evaluation_metrics_jaccard": _mean_pairwise_jaccard(metric_sets),
+        "split_strategy_agreement": _exact_agreement_rate(split_strategies),
+        "preprocessing_ops_jaccard": _mean_pairwise_jaccard(prep_op_sets),
+        "assumptions_jaccard": _mean_pairwise_jaccard(assumption_sets),
         "step_counts": step_counts,
         "replan_counts": replan_counts,
     }
@@ -289,6 +317,26 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         [
             f"| Stage 3 (Plan) | Selected methods Jaccard | `{stage3_summary['selected_methods_jaccard']}` |",
             f"| Stage 3 (Plan) | Replan counts | `{stage3_summary['replan_counts']}` |",
+        ]
+    )
+    if stage3_summary["evaluation_metrics_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 3 (Plan) | Evaluation metrics Jaccard | `{stage3_summary['evaluation_metrics_jaccard']}` |"
+        )
+    if stage3_summary["split_strategy_agreement"] is not None:
+        md_lines.append(
+            f"| Stage 3 (Plan) | Split strategy agreement | `{stage3_summary['split_strategy_agreement']}` |"
+        )
+    if stage3_summary["preprocessing_ops_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 3 (Plan) | Preprocessing ops Jaccard | `{stage3_summary['preprocessing_ops_jaccard']}` |"
+        )
+    if stage3_summary["assumptions_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 3 (Plan) | Assumptions Jaccard | `{stage3_summary['assumptions_jaccard']}` |"
+        )
+    md_lines.extend(
+        [
             f"| Stage 4 (Prep) | Prepared shape agreement | `{stage4_summary['shape_agreement']}` |",
             f"| Stage 4 (Prep) | Output hash agreement | `{stage4_summary['output_hash_agreement']}` |",
             f"| Stage 5 (Execution) | Metric key Jaccard | `{stage5_summary['metric_key_jaccard']}` |",

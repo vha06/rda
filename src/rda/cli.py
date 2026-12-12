@@ -18,6 +18,10 @@ from rda.catalogs.stage2_catalog import (
     format_stage2_catalog_markdown,
     get_stage2_catalog_dict,
 )
+from rda.catalogs.stage3_catalog import (
+    format_stage3_catalog_markdown,
+    get_stage3_catalog_dict,
+)
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import DEFAULT_RUNS_DIR, RunManager, to_json_safe, utc_now_iso
 from rda.eval.comparator import compare_runs
@@ -187,8 +191,19 @@ def describe_stage(
     stage: int = typer.Option(
         1,
         "--stage",
-        help="Stage number to inspect semi-open catalog options for (supports stage 1, 2)",
+        help="Stage number to inspect semi-open catalog options for (supports stage 1, 2, 3)",
     ),
+    task_type: str | None = typer.Option(
+        None,
+        "--task-type",
+        help="Optional Stage 1 task_type filter when inspecting stage 3 catalog",
+    ),
+    run: str | None = typer.Option(
+        None,
+        "--run",
+        help="Optional Run ID to auto-load Stage 1 task_type for stage 3 filtering",
+    ),
+    runs_dir: Path = typer.Option(DEFAULT_RUNS_DIR, "--runs-dir", help="Base runs directory"),
     json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
 ) -> None:
     """Display versioned semi-open catalog options and selection criteria for a stage."""
@@ -199,9 +214,21 @@ def describe_stage(
         elif stage == 2:
             payload = get_stage2_catalog_dict()
             text = format_stage2_catalog_markdown()
+        elif stage == 3:
+            eff_task_type = task_type
+            if eff_task_type is None and run is not None:
+                run_mgr = RunManager.load(run_id=run, runs_dir=runs_dir)
+                if not run_mgr.artifact_exists("01_task_spec.json"):
+                    raise GatekeeperError(
+                        f"Stage 1 artifact '01_task_spec.json' not found for run '{run}'; complete Stage 1 or pass --task-type."
+                    )
+                spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
+                eff_task_type = spec.task_type
+            payload = get_stage3_catalog_dict(task_type=eff_task_type)
+            text = format_stage3_catalog_markdown(task_type=eff_task_type)
         else:
             raise ValueError(
-                f"No catalog registered for stage {stage}. Currently available: --stage 1, 2."
+                f"No catalog registered for stage {stage}. Currently available: --stage 1, 2, 3."
             )
         _emit(payload, json_out, [text])
     except Exception as exc:
@@ -454,6 +481,9 @@ def submit_plan(
         if not p_res.ok:
             raise GatekeeperError(f"Policy rejected Stage 3 AnalysisPlan: {p_res.errors}")
 
+        catalog_extensions_used = any(
+            w.startswith("CATALOG_EXTENSION_USED") for w in p_res.warnings
+        )
         run_mgr.manifest.plan_version = 1
         _, plan_hash = run_mgr.save_json("03_plan_v1.json", plan)
         run_mgr.mark_stage_completed("stage3_plan")
@@ -467,17 +497,22 @@ def submit_plan(
                 artifact_path="03_plan_v1.json",
                 artifact_sha256=plan_hash,
                 details={
+                    "catalog_version": plan.catalog_version,
                     "version": 1,
                     "step_count": len(plan.steps),
                     "selected_methods": plan.selected_methods,
+                    "split_strategy": plan.split_strategy,
+                    "catalog_extensions_used": catalog_extensions_used,
                     "policy_warnings": p_res.warnings,
                 },
             )
         )
         payload = {"plan": plan.model_dump(), "warnings": p_res.warnings}
         summary_lines = [
-            f"[Stage 3] Saved 03_plan_v1.json ({len(plan.steps)} DAG steps, methods={plan.selected_methods})",
+            f"[Stage 3] Saved 03_plan_v1.json (catalog=v{plan.catalog_version}, {len(plan.steps)} DAG steps, methods={plan.selected_methods})",
         ]
+        for w in p_res.warnings:
+            summary_lines.append(f"  [Warning] {w}")
         if run_mgr.manifest.execution_mode == "interactive":
             summary_lines.append(
                 f"[Approval Required] Present TaskSpec, DataProfile, and AnalysisPlan to the user, "
@@ -519,6 +554,9 @@ def replan(
         if not p_res.ok:
             raise GatekeeperError(f"Policy rejected revised Stage 3 plan: {p_res.errors}")
 
+        catalog_extensions_used = any(
+            w.startswith("CATALOG_EXTENSION_USED") for w in p_res.warnings
+        )
         run_mgr.manifest.replan_count += 1
         run_mgr.manifest.plan_version = new_version
         trig_filename = f"03_replan_trigger_v{new_version}.json"
@@ -538,10 +576,13 @@ def replan(
                 artifact_path=plan_filename,
                 artifact_sha256=plan_hash,
                 details={
+                    "catalog_version": plan.catalog_version,
                     "new_version": new_version,
                     "replan_count": run_mgr.manifest.replan_count,
                     "reason_category": trig.reason_category,
                     "source_stage": trig.source_stage,
+                    "catalog_extensions_used": catalog_extensions_used,
+                    "policy_warnings": p_res.warnings,
                 },
             )
         )
@@ -551,9 +592,11 @@ def replan(
             "warnings": p_res.warnings,
         }
         summary_lines = [
-            f"[Stage 3 Re-plan] Created {plan_filename} (replan {run_mgr.manifest.replan_count}/{run_mgr.manifest.max_replans})",
+            f"[Stage 3 Re-plan] Created {plan_filename} (catalog=v{plan.catalog_version}, replan {run_mgr.manifest.replan_count}/{run_mgr.manifest.max_replans})",
             f"Trigger: {trig.source_stage} -> {trig.reason_category}",
         ]
+        for w in p_res.warnings:
+            summary_lines.append(f"  [Warning] {w}")
         if run_mgr.manifest.execution_mode == "interactive":
             summary_lines.append(
                 f"[Approval Required] Present revised plan v{new_version} and trigger to the user, "

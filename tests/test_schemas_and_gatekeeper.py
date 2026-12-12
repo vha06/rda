@@ -7,13 +7,18 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from rda.catalogs import STAGE1_CATALOG_VERSION, STAGE2_CATALOG_VERSION
+from rda.catalogs import (
+    STAGE1_CATALOG_VERSION,
+    STAGE2_CATALOG_VERSION,
+    STAGE3_CATALOG_VERSION,
+)
 from rda.cli import app
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import RunManager
 from rda.policies import VanillaPolicy
 from rda.schemas import (
     AnalysisPlan,
+    AssumptionCheck,
     ColumnRoleAssignment,
     DataProfile,
     DataProfileInput,
@@ -63,14 +68,14 @@ def test_dag_validation_rejects_cycle_and_missing_dependency() -> None:
                 step_id="s1",
                 stage_target="stage4_prep",
                 description="Step 1",
-                method="clean",
+                method="DeduplicateRows",
                 depends_on=["s2"],
             ),
             PlanStep(
                 step_id="s2",
                 stage_target="stage5_execution",
                 description="Step 2",
-                method="model",
+                method="LogisticRegression",
                 depends_on=["s1"],
             ),
         ],
@@ -86,7 +91,7 @@ def test_dag_validation_rejects_cycle_and_missing_dependency() -> None:
                 step_id="s1",
                 stage_target="stage4_prep",
                 description="Step 1",
-                method="clean",
+                method="DeduplicateRows",
                 depends_on=["ghost_step"],
             )
         ],
@@ -384,3 +389,186 @@ def test_stage2_catalog_validation_escape_hatch_role_shift_and_blocked_gate(
     mgr.mark_stage_completed("stage2_profile")
     with pytest.raises(GatekeeperError, match="marked dataset as 'blocked'"):
         StageGatekeeper.require_data_ready(mgr)
+
+
+def test_stage3_catalog_escape_hatch_and_cross_stage_dag_gate() -> None:
+    assert STAGE3_CATALOG_VERSION == "1.0"
+
+    with pytest.raises(ValidationError, match="custom_method_name"):
+        PlanStep(
+            step_id="s_custom",
+            stage_target="stage5_execution",
+            description="Run custom model",
+            method="other",
+        )
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        AssumptionCheck(
+            assumption_type="other",
+            assumption="Proportional hazards",
+            check_method="Schoenfeld residuals",
+            fallback_strategy="Stratified Cox",
+        )
+
+    with pytest.raises(ValidationError, match="custom_methods"):
+        AnalysisPlan(
+            strategy_summary="Custom method missing list",
+            steps=[
+                PlanStep(
+                    step_id="s1",
+                    stage_target="stage5_execution",
+                    description="Custom step",
+                    method="other",
+                    custom_method_name="XGBoostClassifier",
+                    justification="Need gradient boosting with native sparse handling",
+                )
+            ],
+            selected_methods=["other"],
+        )
+
+    with pytest.raises(ValidationError, match="custom_metrics"):
+        AnalysisPlan(
+            strategy_summary="Custom metric missing list",
+            steps=[
+                PlanStep(
+                    step_id="s1",
+                    stage_target="stage5_execution",
+                    description="Run logreg",
+                    method="LogisticRegression",
+                )
+            ],
+            selected_methods=["LogisticRegression"],
+            evaluation_metrics=["other"],
+        )
+
+    with pytest.raises(ValidationError, match="split_strategy_justification"):
+        AnalysisPlan(
+            strategy_summary="Custom split missing justification",
+            steps=[
+                PlanStep(
+                    step_id="s1",
+                    stage_target="stage5_execution",
+                    description="Run logreg",
+                    method="LogisticRegression",
+                )
+            ],
+            selected_methods=["LogisticRegression"],
+            split_strategy="other",
+        )
+
+    reverse_stage_plan = AnalysisPlan(
+        strategy_summary="Reverse dependency should fail",
+        steps=[
+            PlanStep(
+                step_id="exec_step",
+                stage_target="stage5_execution",
+                description="Execute first",
+                method="LogisticRegression",
+            ),
+            PlanStep(
+                step_id="prep_step",
+                stage_target="stage4_prep",
+                description="Prep depending on exec",
+                method="DeduplicateRows",
+                depends_on=["exec_step"],
+            ),
+        ],
+        selected_methods=["DeduplicateRows", "LogisticRegression"],
+        split_strategy="stratified_train_test_cv",
+    )
+    with pytest.raises(GatekeeperError, match="Invalid cross-stage dependency"):
+        StageGatekeeper.validate_plan_dag(reverse_stage_plan)
+
+
+def test_stage3_policy_cross_stage_warnings(tmp_path: Path) -> None:
+    _, raw_schema = _init_test_run(tmp_path, "s3_policy_warn")
+    spec = TaskSpec(
+        objective="Cross-stage policy check",
+        task_type="classification",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="identifier")
+            if c.name == "customer_id"
+            else ColumnRoleAssignment(column=c.name, role="primary_outcome")
+            if c.name == "churned"
+            else ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        target_column="churned",
+        required_deliverables=["heldout_test_evaluation", "sensitivity_robustness_check"],
+        methodological_constraints=["fix_random_seed"],
+    )
+    profile = DataProfile(
+        semantic_annotations=[
+            SemanticColumnNote(column=c.name, semantic_role="id")
+            if c.name == "customer_id"
+            else SemanticColumnNote(column=c.name, semantic_role="target")
+            if c.name == "churned"
+            else SemanticColumnNote(column=c.name, semantic_role="continuous_feature")
+            for c in raw_schema.columns
+        ],
+        structured_anomalies=[
+            StructuredAnomaly(
+                column=None,
+                anomaly_type="duplicate_rows",
+                severity="warning",
+                recommended_action="drop_duplicates",
+            ),
+            StructuredAnomaly(
+                column="post_churn_survey_score",
+                anomaly_type="suspected_leakage",
+                severity="high",
+                recommended_action="flag_leakage_exclude",
+            ),
+            StructuredAnomaly(
+                column="churned",
+                anomaly_type="target_imbalance",
+                severity="warning",
+                recommended_action="stratify_or_rebalance",
+            ),
+        ],
+        readiness_status="ready_with_cleaning",
+        readiness_summary="Needs cleaning",
+    )
+    weak_plan = AnalysisPlan(
+        strategy_summary="Intentional gaps for warning check",
+        steps=[
+            PlanStep(
+                step_id="model_rf",
+                stage_target="stage5_execution",
+                description="Run RF without seed",
+                method="RandomForestClassifier",
+                parameters={},
+            ),
+            PlanStep(
+                step_id="custom_step",
+                stage_target="stage5_execution",
+                description="Custom calibration",
+                method="other",
+                custom_method_name="IsotonicCalibration",
+                justification="Probability calibration needed",
+            ),
+        ],
+        # Omit RandomForestClassifier from selected_methods -> STEP_METHOD_MISMATCH
+        selected_methods=["LogisticRegression", "other"],
+        custom_methods=["IsotonicCalibration"],
+        evaluation_metrics=["roc_auc"],
+        assumptions_to_check=[
+            AssumptionCheck(
+                assumption_type="other",
+                assumption="Custom monotonicity",
+                check_method="Empirical binning",
+                fallback_strategy="Use tree model",
+                justification="Domain check",
+            )
+        ],
+        split_strategy="full_sample_inference",
+    )
+
+    p_res = VanillaPolicy().validate_stage3(weak_plan, profile, spec)
+    assert p_res.ok is True
+    joined = "\n".join(p_res.warnings)
+    assert "CATALOG_EXTENSION_USED" in joined
+    assert "STEP_METHOD_MISMATCH" in joined
+    assert "STAGE2_ANOMALY_UNADDRESSED" in joined
+    assert "STAGE1_DELIVERABLE_UNCOVERED" in joined
+    assert "SEED_NOT_FIXED" in joined

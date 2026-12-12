@@ -130,13 +130,165 @@ class VanillaPolicy(BasePolicy):
         self, plan: AnalysisPlan, profile: DataProfile, task_spec: TaskSpec
     ) -> PolicyResult:
         warnings: list[str] = []
-        if (
-            task_spec.task_type in {"classification", "regression"}
-            and not plan.split_strategy
+        extensions: list[str] = []
+        if "other" in plan.selected_methods or plan.custom_methods:
+            extensions.append("selected_methods=other")
+        other_steps = [s.step_id for s in plan.steps if s.method == "other"]
+        if other_steps:
+            extensions.append(f"steps=other({other_steps})")
+        if "other" in plan.evaluation_metrics or plan.custom_metrics:
+            extensions.append("evaluation_metrics=other")
+        if plan.split_strategy == "other":
+            extensions.append("split_strategy=other")
+        if any(a.assumption_type == "other" for a in plan.assumptions_to_check):
+            extensions.append("assumptions=other")
+        if "other" in plan.preprocessing_ops:
+            extensions.append("preprocessing_ops=other")
+        if extensions:
+            warnings.append(
+                f"CATALOG_EXTENSION_USED: Stage 3 invoked semi-open extensions {extensions}."
+            )
+
+        selected_set = set(plan.selected_methods)
+        step_methods = {s.method for s in plan.steps}
+        all_plan_methods = selected_set | step_methods
+        prep_ops = set(plan.preprocessing_ops)
+
+        missing_from_selected = [
+            s.method
+            for s in plan.steps
+            if s.stage_target == "stage5_execution"
+            and s.method != "other"
+            and s.method not in selected_set
+        ]
+        if missing_from_selected:
+            warnings.append(
+                f"STEP_METHOD_MISMATCH: Stage 5 DAG step method(s) {sorted(set(missing_from_selected))} "
+                "not listed in selected_methods."
+            )
+
+        if task_spec.task_type in {"classification", "regression"}:
+            if not plan.split_strategy:
+                warnings.append(
+                    "Supervised task plan has no explicit split_strategy recorded."
+                )
+            elif plan.split_strategy in {
+                "full_sample_inference",
+                "full_sample_with_bootstrap",
+            }:
+                warnings.append(
+                    f"Supervised task '{task_spec.task_type}' uses non-holdout split_strategy '{plan.split_strategy}'."
+                )
+
+        # Cross-check Stage 2 structured anomalies
+        anom_types = {a.anomaly_type for a in profile.structured_anomalies}
+        if "suspected_leakage" in anom_types and not (
+            "DropIdAndLeakage" in all_plan_methods
+            or "flag_leakage_exclude" in prep_ops
+            or "drop_column" in prep_ops
         ):
             warnings.append(
-                "Supervised task plan has no explicit split_strategy recorded."
+                "STAGE2_ANOMALY_UNADDRESSED: Stage 2 flagged 'suspected_leakage' without DropIdAndLeakage / flag_leakage_exclude."
             )
+        if "duplicate_rows" in anom_types and not (
+            "DeduplicateRows" in all_plan_methods or "drop_duplicates" in prep_ops
+        ):
+            warnings.append(
+                "STAGE2_ANOMALY_UNADDRESSED: Stage 2 flagged 'duplicate_rows' without DeduplicateRows / drop_duplicates."
+            )
+        if (
+            "scale_disparity" in anom_types
+            and task_spec.task_type in {"clustering", "regression", "classification"}
+            and not (
+                "StandardScaler" in all_plan_methods
+                or "RobustScaler" in all_plan_methods
+                or "scale_features" in prep_ops
+            )
+        ):
+            warnings.append(
+                "STAGE2_ANOMALY_UNADDRESSED: Stage 2 flagged 'scale_disparity' without scaler or scale_features."
+            )
+        if "group_imbalance_srm" in anom_types and not (
+            "ChiSquareSRM" in all_plan_methods or "reconcile_srm_or_reweight" in prep_ops
+        ):
+            warnings.append(
+                "STAGE2_ANOMALY_UNADDRESSED: Stage 2 flagged 'group_imbalance_srm' without ChiSquareSRM / reconcile_srm_or_reweight."
+            )
+        if (
+            "target_imbalance" in anom_types
+            and task_spec.task_type == "classification"
+            and not (
+                plan.split_strategy == "stratified_train_test_cv"
+                or "StratifiedTrainTestSplit" in all_plan_methods
+                or "stratify_or_rebalance" in prep_ops
+            )
+        ):
+            warnings.append(
+                "STAGE2_ANOMALY_UNADDRESSED: Stage 2 flagged 'target_imbalance' without stratified split or stratify_or_rebalance."
+            )
+
+        # Cross-check Stage 1 required deliverables
+        req_deliv = set(task_spec.required_deliverables)
+        if "randomization_srm_check" in req_deliv and "ChiSquareSRM" not in all_plan_methods:
+            warnings.append(
+                "STAGE1_DELIVERABLE_UNCOVERED: Stage 1 requested 'randomization_srm_check' without ChiSquareSRM."
+            )
+        if "heldout_test_evaluation" in req_deliv and plan.split_strategy not in {
+            "stratified_train_test_cv",
+            "random_train_test_cv",
+            "time_based_split",
+            "group_kfold",
+            "other",
+        }:
+            warnings.append(
+                "STAGE1_DELIVERABLE_UNCOVERED: Stage 1 requested 'heldout_test_evaluation' without a train/test split_strategy."
+            )
+        if "cluster_stability_validation" in req_deliv and not (
+            "SilhouetteAnalysis" in all_plan_methods
+            or "bootstrap_ari" in set(plan.evaluation_metrics)
+            or plan.split_strategy == "full_sample_with_bootstrap"
+        ):
+            warnings.append(
+                "STAGE1_DELIVERABLE_UNCOVERED: Stage 1 requested 'cluster_stability_validation' without SilhouetteAnalysis / bootstrap_ari."
+            )
+        sensitivity_methods = {
+            "WinsorizedMeanSensitivity",
+            "OutlierExclusionSensitivity",
+            "LogTransformSensitivity",
+            "BootstrapCI",
+            "PermutationTest",
+            "MannWhitneyU",
+        }
+        if "sensitivity_robustness_check" in req_deliv and not (
+            all_plan_methods & sensitivity_methods
+        ):
+            warnings.append(
+                "STAGE1_DELIVERABLE_UNCOVERED: Stage 1 requested 'sensitivity_robustness_check' without a robustness/sensitivity method."
+            )
+
+        if "fix_random_seed" in task_spec.methodological_constraints:
+            stochastic_methods = {
+                "StratifiedTrainTestSplit",
+                "RandomTrainTestSplit",
+                "LogisticRegression",
+                "RandomForestClassifier",
+                "GradientBoostingClassifier",
+                "RandomForestRegressor",
+                "KMeans",
+                "BootstrapCI",
+                "PermutationTest",
+                "PermutationImportance",
+            }
+            unseeded_steps = [
+                s.step_id
+                for s in plan.steps
+                if s.method in stochastic_methods and "random_state" not in s.parameters
+            ]
+            if unseeded_steps:
+                warnings.append(
+                    f"SEED_NOT_FIXED: Stage 1 enabled 'fix_random_seed', but stochastic step(s) {unseeded_steps} omit 'random_state' in parameters."
+                )
+
         return PolicyResult(ok=True, warnings=warnings)
 
     def validate_stage4(

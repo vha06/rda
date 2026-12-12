@@ -163,7 +163,7 @@ def _run_full_pipeline(
                     "step_id": "prep_split",
                     "stage_target": "stage4_prep",
                     "description": "Clean and split",
-                    "method": "dedup_and_stratified_split",
+                    "method": "StratifiedTrainTestSplit",
                     "parameters": {"test_size": 0.2, "random_state": 42},
                     "depends_on": [],
                 },
@@ -176,17 +176,20 @@ def _run_full_pipeline(
                     "depends_on": ["prep_split"],
                 },
             ],
+            "preprocessing_ops": ["drop_duplicates", "encode_categorical", "flag_leakage_exclude"],
             "preprocessing_decisions": {"drop_columns": ["customer_id", "post_churn_survey_score"]},
-            "selected_methods": ["StratifiedSplit", "LogisticRegression"],
+            "selected_methods": ["StratifiedTrainTestSplit", "LogisticRegression"],
             "evaluation_metrics": ["roc_auc", "f1_score"],
             "assumptions_to_check": [
                 {
+                    "assumption_type": "no_target_leakage",
                     "assumption": "No target leakage",
                     "check_method": "Exclude post-event columns",
                     "fallback_strategy": "Drop leakage features",
                 }
             ],
-            "split_strategy": "80/20 stratified split before train-only imputation",
+            "split_strategy": "stratified_train_test_cv",
+            "split_details": "80/20 stratified split before train-only imputation",
         },
     )
     res3 = runner.invoke(
@@ -260,7 +263,7 @@ def _run_full_pipeline(
                         "step_id": "prep_split",
                         "stage_target": "stage4_prep",
                         "description": "Clean and split",
-                        "method": "dedup_and_stratified_split",
+                        "method": "StratifiedTrainTestSplit",
                         "parameters": {"test_size": 0.2, "random_state": 42},
                         "depends_on": [],
                     },
@@ -273,11 +276,13 @@ def _run_full_pipeline(
                         "depends_on": ["prep_split"],
                     },
                 ],
+                "preprocessing_ops": ["drop_duplicates", "encode_categorical", "flag_leakage_exclude", "stratify_or_rebalance"],
                 "preprocessing_decisions": {"drop_columns": ["customer_id", "post_churn_survey_score"]},
-                "selected_methods": ["StratifiedSplit", "LogisticRegression"],
+                "selected_methods": ["StratifiedTrainTestSplit", "LogisticRegression"],
                 "evaluation_metrics": ["roc_auc", "f1_score"],
                 "assumptions_to_check": [],
-                "split_strategy": "80/20 stratified split before train-only imputation",
+                "split_strategy": "stratified_train_test_cv",
+                "split_details": "80/20 stratified split before train-only imputation",
             },
         )
         res_replan = runner.invoke(
@@ -532,12 +537,14 @@ def test_interactive_mode_plan_approval_and_replan_gate(tmp_path: Path) -> None:
                     "step_id": "prep",
                     "stage_target": "stage4_prep",
                     "description": "Prep",
-                    "method": "split",
+                    "method": "StratifiedTrainTestSplit",
+                    "parameters": {"random_state": 42},
                     "depends_on": [],
                 }
             ],
-            "selected_methods": ["LogisticRegression"],
-            "split_strategy": "80/20 stratified",
+            "selected_methods": ["StratifiedTrainTestSplit", "LogisticRegression"],
+            "split_strategy": "stratified_train_test_cv",
+            "split_details": "80/20 stratified",
         },
     )
     res3 = runner.invoke(
@@ -603,12 +610,14 @@ def test_interactive_mode_plan_approval_and_replan_gate(tmp_path: Path) -> None:
                     "step_id": "prep",
                     "stage_target": "stage4_prep",
                     "description": "Prep v2",
-                    "method": "split",
+                    "method": "StratifiedTrainTestSplit",
+                    "parameters": {"random_state": 42},
                     "depends_on": [],
                 }
             ],
-            "selected_methods": ["RandomForestClassifier"],
-            "split_strategy": "80/20 stratified",
+            "selected_methods": ["StratifiedTrainTestSplit", "RandomForestClassifier"],
+            "split_strategy": "stratified_train_test_cv",
+            "split_details": "80/20 stratified",
         },
     )
     res_replan = runner.invoke(
@@ -847,3 +856,219 @@ def test_describe_stage2_catalog_and_compare_runs_stage2_metrics(tmp_path: Path)
     assert s2["semantic_role_jaccard"] == 1.0
     assert s2["anomaly_types_jaccard"] == 1.0
     assert s2["recommended_actions_jaccard"] == 1.0
+
+
+def test_describe_stage3_catalog_filtering_and_compare_runs_metrics(tmp_path: Path) -> None:
+    res_full = runner.invoke(app, ["describe-stage", "--stage", "3", "--json-out"])
+    assert res_full.exit_code == 0, res_full.output
+    full_payload = json.loads(res_full.output)
+    assert full_payload["stage"] == 3
+    assert full_payload["catalog_version"] == "1.0"
+    assert full_payload["filtered_task_type"] is None
+    assert set(full_payload["catalogs"].keys()) == {
+        "methods",
+        "evaluation_metrics",
+        "split_strategies",
+        "assumption_types",
+    }
+
+    res_ht = runner.invoke(
+        app,
+        ["describe-stage", "--stage", "3", "--task-type", "hypothesis_testing", "--json-out"],
+    )
+    assert res_ht.exit_code == 0, res_ht.output
+    ht_payload = json.loads(res_ht.output)
+    assert ht_payload["filtered_task_type"] == "hypothesis_testing"
+    ht_method_ids = {m["id"] for m in ht_payload["catalogs"]["methods"]}
+    assert "ChiSquareSRM" in ht_method_ids
+    assert "MannWhitneyU" in ht_method_ids
+    assert "KMeans" not in ht_method_ids
+    assert len(ht_method_ids) < len({m["id"] for m in full_payload["catalogs"]["methods"]})
+
+    runs_dir = tmp_path / "runs"
+    ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
+    spec_file = _write_json(
+        tmp_path / "ab_spec_s3.json",
+        {
+            "objective": "Compare conversion and revenue across pricing variants",
+            "task_type": "hypothesis_testing",
+            "inference_goal": "comparative_statistical",
+            "column_roles": [
+                {"column": "user_id", "role": "identifier"},
+                {"column": "variant", "role": "treatment_or_group"},
+                {"column": "device_type", "role": "predictor_or_covariate"},
+                {"column": "session_duration_sec", "role": "predictor_or_covariate"},
+                {"column": "converted", "role": "primary_outcome"},
+                {"column": "revenue_usd", "role": "secondary_outcome"},
+            ],
+            "required_deliverables": [
+                "randomization_srm_check",
+                "statistical_significance_test",
+                "sensitivity_robustness_check",
+            ],
+            "methodological_constraints": ["exclude_identifiers", "fix_random_seed"],
+        },
+    )
+    prof_file = _write_json(
+        tmp_path / "ab_profile_s3.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "user_id", "semantic_role": "id"},
+                {"column": "variant", "semantic_role": "categorical_feature"},
+                {"column": "device_type", "semantic_role": "categorical_feature"},
+                {"column": "session_duration_sec", "semantic_role": "continuous_feature"},
+                {"column": "converted", "semantic_role": "target"},
+                {"column": "revenue_usd", "semantic_role": "continuous_feature"},
+            ],
+            "structured_anomalies": [
+                {
+                    "column": "revenue_usd",
+                    "anomaly_type": "zero_inflation",
+                    "severity": "warning",
+                    "recommended_action": "robust_or_nonparametric",
+                    "description": "High zero rate in revenue_usd",
+                }
+            ],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready for SRM and non-parametric revenue testing.",
+        },
+    )
+    plan_file = _write_json(
+        tmp_path / "ab_plan_s3.json",
+        {
+            "strategy_summary": "Drop user_id, run SRM check, two-proportion z-test on converted, and MWU + BootstrapCI on revenue_usd.",
+            "steps": [
+                {
+                    "step_id": "prep_clean",
+                    "stage_target": "stage4_prep",
+                    "description": "Drop identifier user_id",
+                    "method": "DropIdAndLeakage",
+                    "depends_on": [],
+                },
+                {
+                    "step_id": "srm_check",
+                    "stage_target": "stage5_execution",
+                    "description": "Check variant allocation ratio",
+                    "method": "ChiSquareSRM",
+                    "depends_on": ["prep_clean"],
+                },
+                {
+                    "step_id": "test_conv",
+                    "stage_target": "stage5_execution",
+                    "description": "Compare conversion rates",
+                    "method": "TwoProportionZTest",
+                    "depends_on": ["srm_check"],
+                },
+                {
+                    "step_id": "test_rev",
+                    "stage_target": "stage5_execution",
+                    "description": "Compare skewed revenue non-parametrically + bootstrap CI",
+                    "method": "MannWhitneyU",
+                    "depends_on": ["srm_check"],
+                },
+                {
+                    "step_id": "boot_rev",
+                    "stage_target": "stage5_execution",
+                    "description": "Bootstrap CI for revenue lift",
+                    "method": "BootstrapCI",
+                    "parameters": {"n_boot": 1000, "random_state": 42},
+                    "depends_on": ["test_rev"],
+                },
+            ],
+            "preprocessing_ops": ["drop_column", "robust_or_nonparametric"],
+            "selected_methods": [
+                "DropIdAndLeakage",
+                "ChiSquareSRM",
+                "TwoProportionZTest",
+                "MannWhitneyU",
+                "BootstrapCI",
+            ],
+            "evaluation_metrics": ["p_value", "effect_size_abs", "confidence_interval"],
+            "assumptions_to_check": [
+                {
+                    "assumption_type": "sample_ratio_mismatch",
+                    "assumption": "Balanced 50/50 randomization",
+                    "check_method": "ChiSquareSRM",
+                    "fallback_strategy": "Escalate and reweight if SRM p < 0.001",
+                }
+            ],
+            "split_strategy": "full_sample_inference",
+        },
+    )
+
+    for rid in ("s3_cat_1", "s3_cat_2"):
+        assert (
+            runner.invoke(
+                app,
+                [
+                    "init-run",
+                    "--dataset",
+                    str(ab_csv),
+                    "--query",
+                    "Test AB stage 3 catalog",
+                    "--run-id",
+                    rid,
+                    "--mode",
+                    "autonomous",
+                    "--runs-dir",
+                    str(runs_dir),
+                ],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-task-spec", "--run", rid, "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["profile-data", "--run", rid, "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-profile", "--run", rid, "--input", str(prof_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        if rid == "s3_cat_1":
+            res_run_filter = runner.invoke(
+                app,
+                [
+                    "describe-stage",
+                    "--stage",
+                    "3",
+                    "--run",
+                    rid,
+                    "--runs-dir",
+                    str(runs_dir),
+                    "--json-out",
+                ],
+            )
+            assert res_run_filter.exit_code == 0, res_run_filter.output
+            assert json.loads(res_run_filter.output)["filtered_task_type"] == "hypothesis_testing"
+
+        r3 = runner.invoke(
+            app,
+            ["submit-plan", "--run", rid, "--input", str(plan_file), "--runs-dir", str(runs_dir)],
+        )
+        assert r3.exit_code == 0, r3.output
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "s3_cat_1", "s3_cat_2", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    s3 = json.loads(res_cmp.output)["stage3_plan"]
+    assert s3["selected_methods_jaccard"] == 1.0
+    assert s3["evaluation_metrics_jaccard"] == 1.0
+    assert s3["split_strategy_agreement"] == 1.0
+    assert s3["preprocessing_ops_jaccard"] == 1.0
+    assert s3["assumptions_jaccard"] == 1.0

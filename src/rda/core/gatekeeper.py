@@ -138,6 +138,7 @@ class StageGatekeeper:
             raise GatekeeperError("AnalysisPlan contains duplicate step_id values.")
 
         step_set = set(step_ids)
+        stage_map = {s.step_id: s.stage_target for s in plan.steps}
         adj: dict[str, list[str]] = {sid: [] for sid in step_ids}
         indegree: dict[str, int] = {sid: 0 for sid in step_ids}
 
@@ -168,6 +169,15 @@ class StageGatekeeper:
             raise GatekeeperError(
                 "AnalysisPlan step dependencies contain a cycle; a valid DAG is required."
             )
+
+        for step in plan.steps:
+            if step.stage_target == "stage4_prep":
+                for dep in step.depends_on:
+                    if stage_map[dep] == "stage5_execution":
+                        raise GatekeeperError(
+                            f"Invalid cross-stage dependency: stage4_prep step '{step.step_id}' "
+                            f"cannot depend on stage5_execution step '{dep}'."
+                        )
 
     @staticmethod
     def check_replan_allowed(run_mgr: RunManager) -> None:
