@@ -115,9 +115,13 @@ rda exec-analysis --run <run_id> --script runs/<run_id>/workspace/tmp/analysis.p
 | Syntax error, `KeyError`, API mismatch, or script bug | Fix the script and re-run `rda exec-prep` / `rda exec-analysis` (**local code retry**; does not consume `replan_count`). |
 | Statistical assumption violation, model non-convergence, or newly discovered data/methodology flaw requiring a different analytical strategy | Run `rda replan --run <run_id> --trigger <trigger.json> --input <plan_v2.json>` (obtain user confirmation + `rda approve-plan` in `interactive` mode), then re-run Stage 4 & Stage 5. |
 
-### Stage 6 — Insight Synthesis (`rda submit-report`)
-Synthesize `05_execution_outputs.json` (`metrics_ledger.json` + tables) into structured claims in the user's query language. Every claim in `claims[]` **must** cite valid keys from `metrics_ledger.json` in `evidence_keys` and `cited_values`, accompanied by honest `limitations` and actionable `recommendations`.
+### Stage 6 — Insight Synthesis (`rda describe-stage --stage 6` + `rda submit-report`)
+Inspect Stage 6's semi-open catalog via `rda describe-stage --stage 6`, then synthesize `05_execution_outputs.json` (`metrics_ledger.json`, `assumption_checks`, tables) into a structured `FinalReport` in the user's query language:
+- Set `overall_verdict` (`supported`, `partially_supported`, `not_supported`, `inconclusive`, or `other` + `overall_verdict_justification`).
+- For every `AnalyticalClaim` in `claims[]`, assign structured conclusion tags (`claim_type`, `support_level`, `effect_direction`, `confidence_level`), link valid keys from `metrics_ledger.json` in `evidence_keys`, and copy **exact numerical values** into `cited_values` (audited for value fidelity within rounding tolerance).
+- Document honest `limitations` (including any failed Stage 5 assumptions) and actionable `recommendations`, respecting `no_causal_claim_without_experiment` for observational tasks.
 ```bash
+rda describe-stage --stage 6
 rda submit-report --run <run_id> --input runs/<run_id>/workspace/tmp/report.json
 ```
 

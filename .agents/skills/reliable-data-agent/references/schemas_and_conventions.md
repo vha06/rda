@@ -67,11 +67,13 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
 }
 ```
 
-### Stage 6: `FinalReport` (`rda submit-report`)
-- **Fields:**
-  - `title` (`str`), `executive_summary` (`str`), `methodology_summary` (`str`)
+### Stage 6: `FinalReport` (`rda describe-stage --stage 6` → `rda submit-report`)
+- **Fields (Semi-Open Catalog `v1.0`):**
+  - `catalog_version`: `"1.0"` (defaults to `STAGE6_CATALOG_VERSION`)
+  - `title` (`str`), `overall_verdict`: `"supported" | "partially_supported" | "not_supported" | "inconclusive" | "other"`, `overall_verdict_justification` (`str | null` — **required** if `"other"`)
+  - `executive_summary` (`str`), `methodology_summary` (`str`)
   - `claims` (`list[AnalyticalClaim]`, **required, `min_length=1`**):
-    - `{ "claim_id": "C1", "statement": str, "evidence_keys": [str], "cited_values": {key: val}, "confidence_note": str | null }`
+    - `claim_id`, `statement`, `claim_type` (`"primary_finding" | "secondary_finding" | "assumption_and_quality" | "sensitivity_check" | "subgroup_finding" | "other"`), `support_level` (`"strong_support" | "moderate_or_tentative" | "no_significant_effect" | "inconclusive_or_conflicting" | "refuted" | "other"`), `effect_direction` (`"positive" | "negative" | "neutral_or_none" | "not_applicable"`), `confidence_level` (`"high" | "medium" | "low"`), `evidence_keys` (`list[str]`), `cited_values` (`dict[str, Any]` — checked for numerical fidelity against Stage 5 `metrics_ledger`), `confidence_note`, `justification` (**required** if `claim_type="other"` or `support_level="other"`)
   - `limitations` (`list[str]`), `recommendations` (`list[str]`)
 
 ---

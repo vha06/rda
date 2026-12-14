@@ -422,9 +422,63 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 6 — Tổng hợp nhận định & Kiểm toán bằng chứng (`rda submit-report`)
-- **Công việc thực hiện:** Agent tổng hợp `ExecutionOutputs` thành báo cáo `FinalReport` (`06_final_report.json` và `06_final_report.md`), gắn từng nhận định (`AnalyticalClaim`) với các khóa `evidence_keys` và giá trị `cited_values` cụ thể, kèm mục hạn chế (`limitations`) và khuyến nghị (`recommendations`). `rda` tự động đối soát toàn bộ khóa dẫn chứng với `metrics_ledger.json` ở Stage 5 để tính `evidence_coverage_rate`.
-- **Ý nghĩa:** Chặn đứng hiện tượng "ảo giác thống kê" (báo cáo viết số liệu không khớp kết quả chạy) và hoàn thiện chuỗi truy vết nguồn gốc từ dữ liệu thô tới kết luận cuối cùng.
+### Stage 6 — Tổng hợp nhận định & Kiểm toán bằng chứng (`rda describe-stage --stage 6` + `rda submit-report`)
+- **Công việc thực hiện:**
+  1. Agent gọi `rda describe-stage --stage 6` để xem **Danh mục bán mở Giai đoạn 6 (`v1.0`)**.
+  2. Tổng hợp `ExecutionOutputs` thành báo cáo `FinalReport` (`06_final_report.json` và `06_final_report.md`), gán `overall_verdict` (`supported`, `partially_supported`, `not_supported`, `inconclusive`, `other`), bộ nhãn kết luận có cấu trúc cho từng `AnalyticalClaim` (`claim_type`, `support_level`, `effect_direction`, `confidence_level`), khóa dẫn chứng `evidence_keys` + giá trị chính xác `cited_values`, mục `limitations` trung thực và `recommendations`.
+  3. `rda` tự động kiểm toán **cả sự tồn tại của khóa (`evidence_coverage_rate`) lẫn độ chính xác của giá trị số trích dẫn (`cited_value_fidelity_rate` theo ngưỡng sai số làm tròn)**, xuất thêm bảng tổng hợp giả định Stage 5 + cột `Match` trong Markdown, và cảnh báo `CITED_VALUE_MISMATCH`, `MISSING_EVIDENCE_KEYS`, `CLAIM_WITHOUT_EVIDENCE`, `CAUSAL_OVERCLAIM_WARNING` (khi quy kết nhân quả trên dữ liệu quan sát), `EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS`, `CATALOG_EXTENSION_USED`.
+- **Ý nghĩa:** Chặn đứng hiện tượng "ảo giác thống kê" (trích dẫn sai hoặc phóng đại số liệu so với Stage 5), đo được độ nhất quán ở chính tầng kết luận cuối cùng (`overall_verdict_agreement`, `claim_conclusions_jaccard`), và khép kín chuỗi truy vết từ dữ liệu thô tới quyết định.
+
+<details>
+<summary><strong>Tham chiếu Danh mục Bán mở Stage 6 (v1.0) &amp; Kiểm toán Giá trị Số — Bấm để mở rộng</strong></summary>
+
+> Bộ nhãn kết luận chuẩn do `rda describe-stage --stage 6` cung cấp cho `06_final_report.json`. Nếu chọn `other` phải đi kèm giải trình (`overall_verdict_justification` hoặc `justification`).
+
+**1. Kết luận tổng thể (`overall_verdict`)**
+
+| Mã ID | Nhãn | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `supported` | Giả thuyết / Mục tiêu được ủng hộ | Các kiểm định chính đạt giả định/độ nhạy hoặc mô hình đạt tiêu chí tập kiểm tra rõ ràng. | Bằng chứng thực nghiệm chính ủng hộ nhất quán giả thuyết hoặc mục tiêu dự báo. |
+| `partially_supported` | Ủng hộ một phần | Chỉ số chính đạt nhưng chỉ số phụ chưa rõ, hoặc kiểm tra độ nhạy làm giảm độ chắc chắn. | Một số khía cạnh có bằng chứng tin cậy, khía cạnh khác trung tính hoặc kèm điều kiện giới hạn. |
+| `not_supported` | Không được ủng hộ | Kiểm định cho kết quả âm/không ý nghĩa hoặc mô hình không vượt baseline. | Bằng chứng thực nghiệm cho thấy không có hiệu ứng hoặc trái chiều giả thuyết. |
+| `inconclusive` | Chưa đủ cơ sở kết luận | Cỡ mẫu nhỏ, vi phạm SRM nghiêm trọng, cụm không ổn định hoặc kết quả mâu thuẫn. | Dữ liệu hoặc giả định bị vi phạm ngăn cản việc rút ra kết luận chắc chắn. |
+| `other` | Kết luận tùy biến (Mở rộng) | Chỉ dùng khi không có nhãn chuẩn nào phản ánh đúng kết quả báo cáo. | Khung kết luận chuyên biệt ngoài danh sách; bắt buộc ghi `overall_verdict_justification`. |
+
+**2. Loại nhận định (`claims[*].claim_type`)**
+
+| Mã ID | Nhãn | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `primary_finding` | Phát hiện chính | Nhận định cốt lõi trả lời trực tiếp mục tiêu chính Stage 1. | Kết quả chính về biến mục tiêu, hiệu năng mô hình hoặc cấu trúc phân cụm. |
+| `secondary_finding` | Phát hiện phụ | Nhận định về KPI phụ (vd. `revenue_usd` đi cùng tỷ lệ chuyển đổi) hoặc xếp hạng biến. | Kết quả bổ trợ trên biến phụ hoặc tầm quan trọng đặc trưng. |
+| `assumption_and_quality` | Kiểm định giả định &amp; Chất lượng dữ liệu | Báo cáo tình trạng SRM, cân bằng biến nền, chuẩn hóa, phương sai hoặc rò rỉ. | Bằng chứng về tính hợp lệ của giả định thực nghiệm và chất lượng dữ liệu. |
+| `sensitivity_check` | Phân tích độ nhạy &amp; Độ bền | Chứng minh kết luận chính có giữ vững qua các phép thử độ bền hay không. | Đối chiếu dưới winsorize, loại ngoại lai, kiểm định phi tham số hoặc lấy mẫu lại. |
+| `subgroup_finding` | Phát hiện theo phân nhóm | Nhận định riêng cho một tầng dữ liệu như `device_type` hay `contract_type`. | Khác biệt hiệu ứng hoặc phân tích chi tiết theo từng phân khúc. |
+| `other` | Loại nhận định khác (Mở rộng) | Chỉ dùng khi không có thẻ `claim_type` chuẩn nào phù hợp. | Vai trò nhận định chuyên biệt ngoài danh sách; bắt buộc ghi `justification`. |
+
+**3. Mức độ ủng hộ bằng chứng (`claims[*].support_level`)**
+
+| Mã ID | Nhãn | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `strong_support` | Ủng hộ mạnh | p-value thấp hoặc hiệu năng tập kiểm tra cao và ổn định qua phép thử độ nhạy. | Bằng chứng định lượng rõ ràng, nhất quán giữa phân tích chính và độ nhạy. |
+| `moderate_or_tentative` | Ủng hộ vừa phải / Dè dặt | Tín hiệu đúng hướng hoặc cận ngưỡng nhưng còn nhiễu hay vướng lưu ý giả định. | Có xu hướng nhưng cần thận trọng khi diễn giải vì cỡ hiệu ứng nhỏ hoặc sai lệch nhẹ. |
+| `no_significant_effect` | Không có hiệu ứng có ý nghĩa | Khoảng tin cậy chứa 0 hoặc p-value vượt xa ngưỡng ý nghĩa. | Kết quả null cho thấy dữ liệu chưa ghi nhận khác biệt đáng kể. |
+| `inconclusive_or_conflicting` | Chưa rõ / Mâu thuẫn | Kiểm định tham số và phi tham số cho kết quả trái ngược do ngoại lai/lệch chuẩn. | Thiếu đồng thuận giữa các phương pháp hoặc giả định thống kê bị phá vỡ. |
+| `refuted` | Bị bác bỏ / Bằng chứng ngược chiều | Kết quả có ý nghĩa theo chiều ngược lại hoặc giả định nền tảng thất bại rõ rệt. | Bằng chứng thực nghiệm bác bỏ trực tiếp giả thuyết ban đầu. |
+| `other` | Mức ủng hộ tùy biến (Mở rộng) | Chỉ dùng khi không có mức `support_level` chuẩn nào phù hợp. | Đánh giá bằng chứng chuyên biệt ngoài danh sách; bắt buộc ghi `justification`. |
+
+**4. Chiều hiệu ứng (`claims[*].effect_direction`) &amp; 5. Độ tin cậy (`claims[*].confidence_level`)**
+
+| Trường | Mã ID | Khi nào sử dụng | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `effect_direction` | `positive` | Hiệu số ước lượng hoặc tương quan mang dấu dương / tăng trưởng. | Tác động dương, nâng tỷ lệ/trung bình hoặc cải thiện chỉ số mục tiêu. |
+| `effect_direction` | `negative` | Hiệu số ước lượng hoặc tương quan mang dấu âm / suy giảm. | Tác động âm, giảm chỉ số hoặc quan hệ nghịch biến. |
+| `effect_direction` | `neutral_or_none` | Chênh lệch gần bằng 0 hoặc không có khác biệt thực chất. | Tác động trung tính, không phân biệt được với 0. |
+| `effect_direction` | `not_applicable` | Chỉ số tổng hợp như ROC-AUC mô hình, điểm Silhouette phân cụm hoặc p-value SRM. | Thước đo không mang chiều tăng/giảm (hiệu năng mô hình, chẩn đoán cụm/SRM). |
+| `confidence_level` | `high` | Phân tích chính và độ nhạy đồng thuận cao, toàn vẹn dữ liệu đã xác minh. | Độ tin cậy cao, đủ cỡ mẫu và thỏa mãn kiểm định giả định. |
+| `confidence_level` | `medium` | Kết quả hợp lý nhưng có một số giới hạn phụ được ghi nhận rõ. | Độ tin cậy trung bình, có lưu ý nhẹ về phân phối lệch hoặc phân tầng nhỏ. |
+| `confidence_level` | `low` | Tín hiệu khám phá ban đầu, vi phạm giả định hoặc phương sai lớn. | Độ tin cậy thấp, cần thu thập thêm dữ liệu hoặc kiểm chứng lại. |
+
+</details>
 
 ---
 

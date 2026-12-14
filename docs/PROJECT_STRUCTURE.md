@@ -42,7 +42,8 @@ reliable-agentic-systems/
 │       │   ├── __init__.py                     # Export các danh mục và type alias chuẩn
 │       │   ├── stage1_catalog.py               # Danh mục v1.0 cho Stage 1 (TaskType, ColumnRole, InferenceGoal, Deliverables, Constraints + lối thoát `other`)
 │       │   ├── stage2_catalog.py               # Danh mục v1.0 cho Stage 2 (SemanticRole, AnomalyType, RecommendedAction, ReadinessStatus + lối thoát `other`)
-│       │   └── stage3_catalog.py               # Danh mục v1.0 cho Stage 3 có lọc theo task_type (MethodId, EvaluationMetricId, SplitStrategyId, AssumptionTypeId + `other`)
+│       │   ├── stage3_catalog.py               # Danh mục v1.0 cho Stage 3 có lọc theo task_type (MethodId, EvaluationMetricId, SplitStrategyId, AssumptionTypeId + `other`)
+│       │   └── stage6_catalog.py               # Danh mục v1.0 cho Stage 6 (OverallVerdict, ClaimType, SupportLevel, EffectDirection, ConfidenceLevel + `other`)
 │       │
 │       ├── schemas/                            # Hợp đồng lược đồ Pydantic v2 cho toàn bộ hiện vật trung gian & nhật ký vết
 │       │   ├── __init__.py                     # Export tập trung các model schema
@@ -53,7 +54,7 @@ reliable-agentic-systems/
 │       │   ├── stage3_plan.py                  # `AnalysisPlan`, `PlanStep`, `AssumptionCheck`, `ReplanTrigger` cho Giai đoạn 3 (theo danh mục bán mở v1.0)
 │       │   ├── stage4_prep.py                  # `PrepResult`, `PrepDiffSummary`, `PrepAudit`, `PrepStepRecord`, `SplitInfo`, `AttemptRecord` cho Giai đoạn 4
 │       │   ├── stage5_execution.py             # `ExecutionOutputs`, `ExecutionAudit`, `AssumptionCheckResult`, `MetricsLedger`, `MetricEntry` cho Giai đoạn 5
-│       │   └── stage6_report.py                # `FinalReport`, `AnalyticalClaim` cho Giai đoạn 6
+│       │   └── stage6_report.py                # `FinalReport`, `AnalyticalClaim` cho Giai đoạn 6 (theo danh mục bán mở v1.0 & kiểm toán giá trị số)
 │       │
 │       ├── core/                               # Tầng lõi quản lý trạng thái, kiểm soát chuyển giai đoạn và sandbox
 │       │   ├── __init__.py                     # Export các thành phần core

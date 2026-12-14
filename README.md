@@ -422,9 +422,63 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 6 — Insight Synthesis & Evidence Audit (`rda submit-report`)
-- **What happens:** The Agent synthesizes `ExecutionOutputs` into a structured `FinalReport` (`06_final_report.json` and `06_final_report.md`), linking every `AnalyticalClaim` to explicit `evidence_keys` and `cited_values`, plus honest `limitations` and `recommendations`. `rda` automatically audits every cited key against Stage 5 `metrics_ledger.json` and records `evidence_coverage_rate`.
-- **Why it matters:** Blocks "statistical hallucination" by anchoring every narrative claim to verifiable numerical artifacts computed in Stage 5 and creates an end-to-end provenance trail from raw CSV to final conclusion.
+### Stage 6 — Insight Synthesis & Evidence Audit (`rda describe-stage --stage 6` + `rda submit-report`)
+- **What happens:**
+  1. The Agent inspects Stage 6's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 6`.
+  2. It synthesizes `ExecutionOutputs` into a structured `FinalReport` (`06_final_report.json` and `06_final_report.md`) with an explicit `overall_verdict` (`supported`, `partially_supported`, `not_supported`, `inconclusive`, `other`), structured claim conclusion tags (`claim_type`, `support_level`, `effect_direction`, `confidence_level`), exact `evidence_keys` + `cited_values`, honest `limitations`, and `recommendations`.
+  3. `rda` automatically audits **both** key existence (`evidence_coverage_rate`) **and numerical value fidelity** (`cited_value_fidelity_rate` within rounding tolerance), renders a `Match` column + Stage 5 Assumption Checks table in Markdown, and flags `CITED_VALUE_MISMATCH`, `MISSING_EVIDENCE_KEYS`, `CLAIM_WITHOUT_EVIDENCE`, `CAUSAL_OVERCLAIM_WARNING` (for observational tasks under `no_causal_claim_without_experiment`), `EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS`, and `CATALOG_EXTENSION_USED`.
+- **Why it matters:** Blocks "statistical hallucination" (invented or misquoted numbers), stabilizes cross-run conclusion agreement (`overall_verdict_agreement`, `claim_conclusions_jaccard`), and completes the provenance trail from raw CSV to final decision.
+
+<details>
+<summary><strong>Stage 6 Semi-Open Catalog Reference (v1.0) &amp; Value-Fidelity Audit — Click to expand</strong></summary>
+
+> Fixed conclusion labels served by `rda describe-stage --stage 6` for `06_final_report.json`. Selecting `other` requires non-empty justification (`overall_verdict_justification` or `justification`).
+
+**1. Overall Verdicts (`overall_verdict`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `supported` | Hypothesis / Objective Supported | Primary outcome checks pass assumption/sensitivity thresholds or modeling meets held-out criteria cleanly. | Primary empirical findings consistently support the analytical hypothesis or predictive objective. |
+| `partially_supported` | Partially Supported | Primary metric succeeds but secondary metric is null, or sensitivity checks attenuate certainty. | Some outcomes or sub-hypotheses show reliable evidence while others remain null, mixed, or caveat-bound. |
+| `not_supported` | Not Supported | Statistical tests show null/negative results or model generalization fails to beat baseline. | Observed evidence shows no meaningful effect or contradicts the hypothesized direction. |
+| `inconclusive` | Inconclusive | Underpowered runs, unresolved SRM, unstable clustering, or conflicting primary/sensitivity tests. | Sample size, severe assumption violations, SRM, or instability prevent a reliable conclusion. |
+| `other` | Custom Verdict Extension | Only when none of the fixed `overall_verdict` values reflect the report outcome. | Specialized verdict framing outside the standard options; requires `overall_verdict_justification`. |
+
+**2. Claim Types (`claims[*].claim_type`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `primary_finding` | Primary Finding | Main claim directly addressing the Stage 1 objective. | Core analytical result answering the primary outcome, model performance, or cluster structure. |
+| `secondary_finding` | Secondary Finding | Claims about secondary KPIs (e.g., `revenue_usd` alongside conversion) or feature rankings. | Supporting result on secondary outcomes, auxiliary predictors, or feature importance. |
+| `assumption_and_quality` | Assumption & Data Quality Finding | Reporting whether key randomization, leakage, or distributional assumptions held. | Evidence from SRM, covariate balance, normality, variance, or data readiness checks. |
+| `sensitivity_check` | Sensitivity & Robustness Check | Demonstrating whether primary conclusions survive robustness checks. | Stability comparison under winsorization, outlier exclusion, non-parametric tests, or resampling. |
+| `subgroup_finding` | Subgroup / Stratified Finding | Claims specific to an entity subgroup or cluster segment. | Heterogeneity or segment-level breakdown across strata such as `device_type` or `contract_type`. |
+| `other` | Custom Claim Type Extension | Only when none of the fixed `claim_type` tags fit. | Specialized claim role outside the standard categories; requires `justification`. |
+
+**3. Support Levels (`claims[*].support_level`)**
+
+| ID | Label | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `strong_support` | Strong Support | Low p-values/strong held-out performance consistent across robustness checks. | Clear, consistent quantitative evidence corroborated across primary and sensitivity analyses. |
+| `moderate_or_tentative` | Moderate or Tentative Support | Suggestive effect where sensitivity checks or assumption caveats warrant caution. | Directional or borderline signal tempered by noise, assumption caveats, or small effect magnitude. |
+| `no_significant_effect` | No Significant Effect | Null results where data supports no detectable difference. | Confidence intervals span zero or p-values remain well above significance thresholds. |
+| `inconclusive_or_conflicting` | Inconclusive or Conflicting | Outlier-driven disagreement or violated test assumptions. | Parametric vs non-parametric tests disagree, or data limitations prevent firm inference. |
+| `refuted` | Refuted / Opposite Evidence | Significant result in opposite direction or assumption check decisively failed. | Empirical evidence reliably contradicts the initial claim or hypothesis. |
+| `other` | Custom Support Level Extension | Only when none of the standard `support_level` options apply. | Specialized evidentiary stance outside fixed options; requires `justification`. |
+
+**4. Effect Directions (`claims[*].effect_direction`) &amp; 5. Confidence Levels (`claims[*].confidence_level`)**
+
+| Field | ID | When to Use | Description |
+| :--- | :--- | :--- | :--- |
+| `effect_direction` | `positive` | Estimated delta or directional relationship is positive. | Treatment lift, positive association, above-baseline metric, or improved outcome. |
+| `effect_direction` | `negative` | Estimated delta or directional relationship is negative. | Negative treatment delta, inverse association, or outcome reduction. |
+| `effect_direction` | `neutral_or_none` | Null or near-zero effect findings. | Observed delta is negligible or statistically indistinguishable from zero. |
+| `effect_direction` | `not_applicable` | Model discrimination, clustering validity, or goodness-of-fit diagnostics. | Non-directional metrics such as overall model ROC-AUC, cluster silhouette score, or SRM p-value. |
+| `confidence_level` | `high` | Strong agreement between primary and sensitivity evidence with verified data integrity. | Well-powered, assumption-verified, and invariant across sensitivity analyses. |
+| `confidence_level` | `medium` | Reasonable findings with documented secondary limitations. | Supported by primary evidence with minor caveats (e.g., moderate skew or limited sample strata). |
+| `confidence_level` | `low` | Fragile findings requiring follow-up data or replication. | Exploratory, assumption-violated, high-variance, or preliminary signal only. |
+
+</details>
 
 ---
 
