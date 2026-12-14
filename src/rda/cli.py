@@ -22,6 +22,10 @@ from rda.catalogs.stage3_catalog import (
     format_stage3_catalog_markdown,
     get_stage3_catalog_dict,
 )
+from rda.catalogs.stage6_catalog import (
+    format_stage6_catalog_markdown,
+    get_stage6_catalog_dict,
+)
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import DEFAULT_RUNS_DIR, RunManager, to_json_safe, utc_now_iso
 from rda.eval.comparator import compare_runs
@@ -191,7 +195,7 @@ def describe_stage(
     stage: int = typer.Option(
         1,
         "--stage",
-        help="Stage number to inspect semi-open catalog options for (supports stage 1, 2, 3)",
+        help="Stage number to inspect semi-open catalog options for (supports stage 1, 2, 3, 6)",
     ),
     task_type: str | None = typer.Option(
         None,
@@ -226,9 +230,12 @@ def describe_stage(
                 eff_task_type = spec.task_type
             payload = get_stage3_catalog_dict(task_type=eff_task_type)
             text = format_stage3_catalog_markdown(task_type=eff_task_type)
+        elif stage == 6:
+            payload = get_stage6_catalog_dict()
+            text = format_stage6_catalog_markdown()
         else:
             raise ValueError(
-                f"No catalog registered for stage {stage}. Currently available: --stage 1, 2, 3."
+                f"No catalog registered for stage {stage}. Currently available: --stage 1, 2, 3, 6."
             )
         _emit(payload, json_out, [text])
     except Exception as exc:
@@ -765,14 +772,17 @@ def submit_report(
             "markdown_path": str(md_path),
             "warnings": warnings,
         }
-        _emit(
-            payload,
-            json_out,
-            [
-                f"[Stage 6] Saved 06_final_report.json and {md_path.name}",
-                f"Claims: {len(report.claims)} | Evidence coverage: {report.evidence_audit.get('evidence_coverage_rate', 0.0):.1%}",
-            ],
+        fidelity = report.evidence_audit.get("cited_value_fidelity_rate")
+        fidelity_str = (
+            f"{fidelity:.1%}" if isinstance(fidelity, (int, float)) else "N/A"
         )
+        summary_lines = [
+            f"[Stage 6] Saved 06_final_report.json and {md_path.name}",
+            f"Overall verdict: {report.overall_verdict} | Claims: {len(report.claims)} | Evidence coverage: {report.evidence_audit.get('evidence_coverage_rate', 0.0):.1%} | Value fidelity: {fidelity_str}",
+        ]
+        for w in warnings:
+            summary_lines.append(f"  [Warning] {w}")
+        _emit(payload, json_out, summary_lines)
     except Exception as exc:
         _fail("Stage 6 submit-report failed", exc)
 

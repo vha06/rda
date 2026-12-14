@@ -49,7 +49,15 @@ from rda.schemas.stage5_execution import (
     MetricEntry,
     MetricsLedger,
 )
-from rda.schemas.stage6_report import AnalyticalClaim, FinalReport
+from rda.schemas.stage6_report import (
+    AnalyticalClaim,
+    ClaimType,
+    ConfidenceLevel,
+    EffectDirection,
+    FinalReport,
+    OverallVerdict,
+    SupportLevel,
+)
 from rda.schemas.trace import RunManifest, StageName, TraceEvent
 
 __all__ = [
@@ -60,15 +68,18 @@ __all__ = [
     "AssumptionCheckResult",
     "AssumptionTypeId",
     "AttemptRecord",
+    "ClaimType",
     "ColumnRole",
     "ColumnRoleAssignment",
     "ColumnStats",
+    "ConfidenceLevel",
     "ConstraintTag",
     "DataProfile",
     "DataProfileInput",
     "DataWarning",
     "DeliverableTag",
     "DeterministicProfile",
+    "EffectDirection",
     "EvaluationMetricId",
     "ExecutionAudit",
     "ExecutionOutputs",
@@ -77,6 +88,7 @@ __all__ = [
     "MethodId",
     "MetricEntry",
     "MetricsLedger",
+    "OverallVerdict",
     "PlanStep",
     "PrepAudit",
     "PrepDiffSummary",
@@ -95,6 +107,7 @@ __all__ = [
     "SplitStrategyId",
     "StageName",
     "StructuredAnomaly",
+    "SupportLevel",
     "TaskSpec",
     "TaskType",
     "TraceEvent",

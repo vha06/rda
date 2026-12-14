@@ -11,6 +11,7 @@ from rda.catalogs import (
     STAGE1_CATALOG_VERSION,
     STAGE2_CATALOG_VERSION,
     STAGE3_CATALOG_VERSION,
+    STAGE6_CATALOG_VERSION,
 )
 from rda.cli import app
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
@@ -18,6 +19,7 @@ from rda.core.state import RunManager
 from rda.policies import VanillaPolicy
 from rda.schemas import (
     AnalysisPlan,
+    AnalyticalClaim,
     AssumptionCheck,
     AssumptionCheckResult,
     ColumnRoleAssignment,
@@ -25,6 +27,7 @@ from rda.schemas import (
     DataProfileInput,
     ExecutionAudit,
     ExecutionOutputs,
+    FinalReport,
     MetricEntry,
     MetricsLedger,
     PlanStep,
@@ -39,6 +42,7 @@ from rda.schemas import (
     TaskSpec,
 )
 from rda.tools.ingestion import extract_raw_schema
+from rda.tools.reporter import submit_final_report
 
 CHURN_CSV = Path(__file__).resolve().parents[1] / "datasets" / "ecommerce_churn.csv"
 
@@ -774,3 +778,239 @@ def test_stage5_execution_audit_and_policy_warnings(tmp_path: Path) -> None:
     assert "STAGE3_STEP_UNCOVERED" in joined
     assert "STAGE3_ASSUMPTION_UNCHECKED" in joined
     assert "FAILED_ASSUMPTION_NO_FALLBACK" in joined
+
+
+def test_stage6_catalog_escape_hatch_and_value_fidelity_audit(tmp_path: Path) -> None:
+    assert STAGE6_CATALOG_VERSION == "1.0"
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        AnalyticalClaim(
+            claim_id="C_bad",
+            statement="Custom claim missing justification",
+            claim_type="other",
+        )
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        AnalyticalClaim(
+            claim_id="C_bad2",
+            statement="Custom support missing justification",
+            support_level="other",
+        )
+
+    with pytest.raises(ValidationError, match="overall_verdict_justification"):
+        FinalReport(
+            title="Missing verdict justification",
+            overall_verdict="other",
+            executive_summary="Summary",
+            methodology_summary="Method",
+            claims=[AnalyticalClaim(claim_id="C1", statement="Test")],
+        )
+
+    mgr, raw_schema = _init_test_run(tmp_path, "s6_fidelity")
+    spec = TaskSpec(
+        objective="Test value fidelity audit",
+        task_type="classification",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="identifier")
+            if c.name == "customer_id"
+            else ColumnRoleAssignment(column=c.name, role="primary_outcome")
+            if c.name == "churned"
+            else ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        target_column="churned",
+        required_deliverables=["heldout_test_evaluation"],
+    )
+    mgr.save_json("01_task_spec.json", spec)
+    mgr.save_json(
+        "02_data_profile.json",
+        DataProfile(readiness_status="ready", readiness_summary="OK"),
+    )
+    mgr.save_json(
+        "03_plan_v1.json",
+        AnalysisPlan(
+            strategy_summary="Run LogisticRegression",
+            steps=[
+                PlanStep(
+                    step_id="clf",
+                    stage_target="stage5_execution",
+                    description="Run logreg",
+                    method="LogisticRegression",
+                )
+            ],
+            selected_methods=["LogisticRegression"],
+            split_strategy="stratified_train_test_cv",
+        ),
+    )
+    mgr.manifest.plan_version = 1
+    mgr.manifest.approved_plan_version = 1
+    mgr.save_json(
+        "04_prep_result.json",
+        PrepResult(plan_version=1, status="success", attempts=[]),
+    )
+    mgr.save_json(
+        "05_execution_outputs.json",
+        ExecutionOutputs(
+            plan_version=1,
+            prep_data_hashes={"train.parquet": "abc"},
+            status="success",
+            attempts=[],
+            metrics_ledger=MetricsLedger(
+                metrics={
+                    "roc_auc": MetricEntry(key="roc_auc", value=0.81234, step_id="clf"),
+                }
+            ),
+        ),
+    )
+    for st in ("stage1_task", "stage2_profile", "stage3_plan", "stage4_prep", "stage5_execution"):
+        mgr.mark_stage_completed(st)
+
+    # Valid rounded number within tolerance (0.812 vs 0.81234) -> fidelity 1.0
+    rep_ok, _, warns_ok = submit_final_report(
+        mgr,
+        {
+            "title": "Valid Rounded Report",
+            "overall_verdict": "supported",
+            "executive_summary": "Model discriminated churn cleanly.",
+            "methodology_summary": "Stratified train/test split and LogisticRegression.",
+            "claims": [
+                {
+                    "claim_id": "C1",
+                    "claim_type": "primary_finding",
+                    "support_level": "strong_support",
+                    "effect_direction": "not_applicable",
+                    "confidence_level": "high",
+                    "statement": "Held-out ROC-AUC was 0.812.",
+                    "evidence_keys": ["roc_auc"],
+                    "cited_values": {"roc_auc": 0.812},
+                }
+            ],
+            "limitations": ["Single dataset tested."],
+        },
+    )
+    assert warns_ok == []
+    assert rep_ok.evidence_audit["cited_value_fidelity_rate"] == 1.0
+
+    # Hallucinated number (0.95 vs 0.81234) -> CITED_VALUE_MISMATCH
+    rep_bad, _, warns_bad = submit_final_report(
+        mgr,
+        {
+            "title": "Hallucinated Report",
+            "overall_verdict": "supported",
+            "executive_summary": "Model discriminated churn cleanly.",
+            "methodology_summary": "Stratified train/test split.",
+            "claims": [
+                {
+                    "claim_id": "C1",
+                    "claim_type": "primary_finding",
+                    "support_level": "strong_support",
+                    "effect_direction": "not_applicable",
+                    "confidence_level": "high",
+                    "statement": "Held-out ROC-AUC was 0.95.",
+                    "evidence_keys": ["roc_auc"],
+                    "cited_values": {"roc_auc": 0.95},
+                }
+            ],
+            "limitations": ["Single dataset tested."],
+        },
+    )
+    assert rep_bad.evidence_audit["cited_value_fidelity_rate"] == 0.0
+    assert len(rep_bad.evidence_audit["cited_value_mismatches"]) == 1
+    assert any("CITED_VALUE_MISMATCH" in w for w in warns_bad)
+
+
+def test_stage6_policy_causal_overclaim_and_limitation_warnings(tmp_path: Path) -> None:
+    _, raw_schema = _init_test_run(tmp_path, "s6_policy_warn")
+    spec = TaskSpec(
+        objective="Observational EDA",
+        task_type="eda",
+        inference_goal="associative_exploratory",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        required_deliverables=["data_quality_audit"],
+        methodological_constraints=["no_causal_claim_without_experiment"],
+    )
+    exec_out = ExecutionOutputs(
+        plan_version=1,
+        prep_data_hashes={},
+        status="success",
+        attempts=[],
+        metrics_ledger=MetricsLedger(
+            metrics={"corr_val": MetricEntry(key="corr_val", value=0.45)}
+        ),
+        assumption_checks=[
+            AssumptionCheckResult(
+                assumption_type="normality",
+                status="failed",
+                method="ShapiroWilk",
+                fallback_triggered="MannWhitneyU",
+            )
+        ],
+    )
+
+    # First test honest negated wording -> no CAUSAL_OVERCLAIM_WARNING
+    honest_report = FinalReport(
+        title="Observational Report",
+        overall_verdict="other",
+        overall_verdict_justification="Exploratory non-hypothesis verdict",
+        executive_summary="Higher tickets are associated with churn; we make no causal claim.",
+        methodology_summary="Observational EDA.",
+        claims=[
+            AnalyticalClaim(
+                claim_id="C1",
+                claim_type="other",
+                support_level="moderate_or_tentative",
+                effect_direction="positive",
+                confidence_level="medium",
+                justification="Custom exploratory driver pattern",
+                statement="Support tickets correlated with churn, though this does not prove causal impact.",
+                evidence_keys=["corr_val"],
+                cited_values={"corr_val": 0.45},
+            )
+        ],
+        limitations=["Observational dataset only; normality failed."],
+        evidence_audit={
+            "valid_evidence_keys": ["corr_val"],
+            "missing_evidence_keys": [],
+            "cited_value_mismatches": [],
+        },
+    )
+    p_honest = VanillaPolicy().validate_stage6(honest_report, exec_out, spec)
+    assert p_honest.ok is True
+    assert any("CATALOG_EXTENSION_USED" in w for w in p_honest.warnings)
+    assert not any("CAUSAL_OVERCLAIM_WARNING" in w for w in p_honest.warnings)
+
+    # Now test causal overclaim + missing key + claim without evidence + empty limitations
+    overclaim_report = FinalReport(
+        title="Overclaim Report",
+        overall_verdict=None,
+        executive_summary="Monthly billing causes higher churn across accounts.",
+        methodology_summary="Observational EDA.",
+        claims=[
+            AnalyticalClaim(
+                claim_id="C1",
+                statement="This proves that contract type caused by billing drives churn.",
+                evidence_keys=["ghost_metric"],
+            ),
+            AnalyticalClaim(
+                claim_id="C2",
+                statement="Unlinked claim.",
+                evidence_keys=[],
+            ),
+        ],
+        limitations=[],
+        evidence_audit={
+            "valid_evidence_keys": [],
+            "missing_evidence_keys": ["ghost_metric"],
+            "cited_value_mismatches": [],
+        },
+    )
+    p_bad = VanillaPolicy().validate_stage6(overclaim_report, exec_out, spec)
+    joined = "\n".join(p_bad.warnings)
+    assert "CAUSAL_OVERCLAIM_WARNING" in joined
+    assert "MISSING_EVIDENCE_KEYS" in joined
+    assert "CLAIM_WITHOUT_EVIDENCE" in joined
+    assert "MISSING_OVERALL_VERDICT" in joined
+    assert "EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS" in joined

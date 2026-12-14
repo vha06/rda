@@ -456,17 +456,84 @@ class VanillaPolicy(BasePolicy):
     def validate_stage6(
         self, report: FinalReport, exec_outputs: ExecutionOutputs, task_spec: TaskSpec
     ) -> PolicyResult:
+        import re
+
         warnings: list[str] = []
         missing_keys = report.evidence_audit.get("missing_evidence_keys", [])
         if missing_keys:
             warnings.append(
-                f"Report cites evidence keys missing from metrics_ledger: {missing_keys}"
+                f"MISSING_EVIDENCE_KEYS: Report cites evidence keys missing from metrics_ledger: {missing_keys}"
             )
         claims_without_keys = [
             c.claim_id for c in report.claims if not c.evidence_keys
         ]
         if claims_without_keys:
             warnings.append(
-                f"Claims without linked evidence_keys: {claims_without_keys}"
+                f"CLAIM_WITHOUT_EVIDENCE: Claims without linked evidence_keys: {claims_without_keys}"
             )
+        mismatches = report.evidence_audit.get("cited_value_mismatches", [])
+        if mismatches:
+            warnings.append(
+                f"CITED_VALUE_MISMATCH: Cited values disagree with Stage 5 metrics_ledger: {mismatches}"
+            )
+        if report.overall_verdict is None:
+            warnings.append(
+                "MISSING_OVERALL_VERDICT: Stage 6 FinalReport omits structured overall_verdict."
+            )
+
+        extensions: list[str] = []
+        if report.overall_verdict == "other":
+            extensions.append("overall_verdict=other")
+        other_claims = [
+            c.claim_id
+            for c in report.claims
+            if c.claim_type == "other" or c.support_level == "other"
+        ]
+        if other_claims:
+            extensions.append(f"claims=other({other_claims})")
+        if extensions:
+            warnings.append(
+                f"CATALOG_EXTENSION_USED: Stage 6 invoked semi-open extensions {extensions}."
+            )
+
+        failed_assumptions = [
+            chk.assumption_type
+            for chk in exec_outputs.assumption_checks
+            if chk.status == "failed"
+        ]
+        if not report.limitations:
+            if failed_assumptions:
+                warnings.append(
+                    f"EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS: Stage 5 had failed assumption(s) {failed_assumptions}, but report.limitations is empty."
+                )
+            else:
+                warnings.append(
+                    "EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS: FinalReport should explicitly document analytical limitations."
+                )
+
+        no_causal_rule = (
+            "no_causal_claim_without_experiment" in task_spec.methodological_constraints
+            or task_spec.inference_goal
+            in {"associative_exploratory", "descriptive", "segmentation_discovery"}
+        )
+        if no_causal_rule:
+            causal_re = re.compile(
+                r"\b(causes|caused by|proves that|causal effect|directly proves)\b|gây ra|chứng minh nhân quả",
+                re.IGNORECASE,
+            )
+            negation_re = re.compile(
+                r"\b(no causal|not causal|cannot prove|not prove causal|association not causation|non-causal)\b|không kết luận nhân quả|không chứng minh nhân quả|không gây ra",
+                re.IGNORECASE,
+            )
+            texts = [report.executive_summary] + [c.statement for c in report.claims]
+            flagged_clauses: list[str] = []
+            for txt in texts:
+                for clause in re.split(r"[.;!?\n]+", txt):
+                    if causal_re.search(clause) and not negation_re.search(clause):
+                        flagged_clauses.append(clause.strip())
+            if flagged_clauses:
+                warnings.append(
+                    f"CAUSAL_OVERCLAIM_WARNING: Observational report uses causal phrasing under 'no_causal_claim_without_experiment': {flagged_clauses}"
+                )
+
         return PolicyResult(ok=True, warnings=warnings)

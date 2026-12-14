@@ -289,11 +289,40 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         }
         for item in s6_items
     ]
+    verdicts = [
+        item.get("overall_verdict")
+        for item in s6_items
+        if item.get("overall_verdict") is not None
+    ]
+    conclusion_sets = [
+        {
+            (
+                c.get("claim_type"),
+                c.get("support_level"),
+                c.get("effect_direction"),
+            )
+            for c in item.get("claims", [])
+            if c.get("claim_type") or c.get("support_level") or c.get("effect_direction")
+        }
+        for item in s6_items
+        if any(
+            c.get("claim_type") or c.get("support_level") or c.get("effect_direction")
+            for c in item.get("claims", [])
+        )
+    ]
+    fidelities = [
+        (item.get("evidence_audit") or {}).get("cited_value_fidelity_rate")
+        for item in s6_items
+        if (item.get("evidence_audit") or {}).get("cited_value_fidelity_rate") is not None
+    ]
     stage6_summary = {
         "runs_present": len(s6_items),
         "claim_counts": claim_counts,
         "evidence_coverage_rates": coverages,
         "cited_evidence_jaccard": _mean_pairwise_jaccard(cited_key_sets),
+        "overall_verdict_agreement": _exact_agreement_rate(verdicts),
+        "claim_conclusions_jaccard": _mean_pairwise_jaccard(conclusion_sets),
+        "cited_value_fidelity_rates": fidelities,
     }
 
     summary = {
@@ -406,9 +435,17 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     md_lines.extend(
         [
             f"| Stage 6 (Report) | Cited evidence Jaccard | `{stage6_summary['cited_evidence_jaccard']}` |",
-            "",
         ]
     )
+    if stage6_summary["overall_verdict_agreement"] is not None:
+        md_lines.append(
+            f"| Stage 6 (Report) | Overall verdict agreement | `{stage6_summary['overall_verdict_agreement']}` |"
+        )
+    if stage6_summary["claim_conclusions_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 6 (Report) | Claim conclusions Jaccard | `{stage6_summary['claim_conclusions_jaccard']}` |"
+        )
+    md_lines.append("")
 
     if numeric_metric_stats:
         md_lines.extend(

@@ -354,11 +354,16 @@ def _run_full_pipeline(
         work / "report.json",
         {
             "title": "Customer Churn Prediction Pilot Report",
+            "overall_verdict": "supported",
             "executive_summary": "Evaluated leakage-free churn classification on cleaned stratified split.",
             "methodology_summary": "Deduplicated rows, normalized contract_type, dropped leakage column, split 80/20, trained LogisticRegression.",
             "claims": [
                 {
                     "claim_id": "C1",
+                    "claim_type": "primary_finding",
+                    "support_level": "strong_support",
+                    "effect_direction": "not_applicable",
+                    "confidence_level": "medium",
                     "statement": f"LogisticRegression achieved ROC-AUC {auc_val} and F1 {f1_val} on test split.",
                     "evidence_keys": ["test_roc_auc", "test_f1"],
                     "cited_values": {"test_roc_auc": auc_val, "test_f1": f1_val},
@@ -1507,3 +1512,164 @@ def test_stage5_runtime_helpers_artifact_cleanup_and_compare_runs_metrics(
     assert s5["executed_step_ids_jaccard"] == 1.0
     for st in s5["numeric_metric_stats"].values():
         assert st["cv"] == 0.0
+
+
+def test_describe_stage6_catalog_and_compare_runs_conclusion_metrics(
+    tmp_path: Path,
+) -> None:
+    res_desc = runner.invoke(app, ["describe-stage", "--stage", "6", "--json-out"])
+    assert res_desc.exit_code == 0, res_desc.output
+    desc = json.loads(res_desc.output)
+    assert desc["stage"] == 6
+    assert desc["catalog_version"] == "1.0"
+    assert set(desc["catalogs"].keys()) == {
+        "overall_verdicts",
+        "claim_types",
+        "support_levels",
+        "effect_directions",
+        "confidence_levels",
+    }
+
+    runs_dir = tmp_path / "runs"
+    ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
+    spec_file = _write_json(
+        tmp_path / "ab_spec_s6.json",
+        {
+            "objective": "Compare pricing variants on conversion and revenue",
+            "task_type": "hypothesis_testing",
+            "inference_goal": "comparative_statistical",
+            "column_roles": [
+                {"column": "user_id", "role": "identifier"},
+                {"column": "variant", "role": "treatment_or_group"},
+                {"column": "device_type", "role": "predictor_or_covariate"},
+                {"column": "session_duration_sec", "role": "predictor_or_covariate"},
+                {"column": "converted", "role": "primary_outcome"},
+                {"column": "revenue_usd", "role": "secondary_outcome"},
+            ],
+            "required_deliverables": ["randomization_srm_check", "statistical_significance_test"],
+            "methodological_constraints": ["exclude_identifiers", "fix_random_seed"],
+        },
+    )
+    prof_file = _write_json(
+        tmp_path / "ab_prof_s6.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "user_id", "semantic_role": "id"},
+                {"column": "variant", "semantic_role": "categorical_feature"},
+                {"column": "device_type", "semantic_role": "categorical_feature"},
+                {"column": "session_duration_sec", "semantic_role": "continuous_feature"},
+                {"column": "converted", "semantic_role": "target"},
+                {"column": "revenue_usd", "semantic_role": "continuous_feature"},
+            ],
+            "structured_anomalies": [],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready for A/B analysis.",
+        },
+    )
+    plan_file = _write_json(
+        tmp_path / "ab_plan_s6.json",
+        {
+            "strategy_summary": "Drop user_id and evaluate conversion + revenue.",
+            "steps": [
+                {"step_id": "prep", "stage_target": "stage4_prep", "description": "Drop ID", "method": "DropIdAndLeakage"},
+                {"step_id": "srm", "stage_target": "stage5_execution", "description": "SRM", "method": "ChiSquareSRM", "depends_on": ["prep"]},
+                {"step_id": "conv", "stage_target": "stage5_execution", "description": "Conv test", "method": "TwoProportionZTest", "depends_on": ["srm"]},
+                {"step_id": "rev", "stage_target": "stage5_execution", "description": "Rev test", "method": "MannWhitneyU", "parameters": {"random_state": 42}, "depends_on": ["srm"]},
+            ],
+            "preprocessing_ops": ["drop_column"],
+            "selected_methods": ["DropIdAndLeakage", "ChiSquareSRM", "TwoProportionZTest", "MannWhitneyU", "BootstrapCI"],
+            "evaluation_metrics": ["p_value", "effect_size_abs", "confidence_interval"],
+            "assumptions_to_check": [
+                {"assumption_type": "sample_ratio_mismatch", "assumption": "Balanced allocation", "check_method": "ChiSquareSRM", "fallback_strategy": "Audit allocation"},
+                {"assumption_type": "normality", "assumption": "Normality", "check_method": "ShapiroWilk", "fallback_strategy": "MannWhitneyU"},
+                {"assumption_type": "homogeneity_of_variance", "assumption": "Equal variance", "check_method": "LeveneTest", "fallback_strategy": "WelchTTest"},
+            ],
+            "split_strategy": "full_sample_inference",
+        },
+    )
+    prep_script = tmp_path / "ab_prep_s6.py"
+    prep_script.write_text(
+        "\n".join(
+            [
+                "from rda.runtime import drop_columns, load_raw_dataframe, save_prepared_dataframe",
+                "save_prepared_dataframe(drop_columns(load_raw_dataframe(), ['user_id'], op='drop_column'))",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    analysis_script = tmp_path / "ab_analysis_s6.py"
+    analysis_script.write_text(
+        "\n".join(
+            [
+                "from rda.runtime import load_prepared_data, run_binary_ab_tests, run_continuous_ab_tests, run_srm_check",
+                "df = load_prepared_data()['prepared']",
+                "run_srm_check(df, 'variant', step_id='srm')",
+                "run_binary_ab_tests(df, 'variant', 'converted', 'control', 'treatment', step_id='conv')",
+                "run_continuous_ab_tests(df, 'variant', 'revenue_usd', 'control', 'treatment', n_boot=300, random_state=42, step_id='rev')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    for rid in ("s6_cat_1", "s6_cat_2"):
+        assert runner.invoke(app, ["init-run", "--dataset", str(ab_csv), "--query", "AB pricing Stage 6", "--run-id", rid, "--mode", "autonomous", "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["submit-task-spec", "--run", rid, "--input", str(spec_file), "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["profile-data", "--run", rid, "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["submit-profile", "--run", rid, "--input", str(prof_file), "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["submit-plan", "--run", rid, "--input", str(plan_file), "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["exec-prep", "--run", rid, "--script", str(prep_script), "--runs-dir", str(runs_dir)]).exit_code == 0
+        assert runner.invoke(app, ["exec-analysis", "--run", rid, "--script", str(analysis_script), "--runs-dir", str(runs_dir)]).exit_code == 0
+
+        ledger = json.loads((runs_dir / rid / "workspace" / "metrics_ledger.json").read_text(encoding="utf-8"))["metrics"]
+        report_file = _write_json(
+            tmp_path / f"rep_{rid}.json",
+            {
+                "title": "A/B Pricing Experiment Report",
+                "overall_verdict": "partially_supported",
+                "executive_summary": "Evaluated pricing variants across conversion and revenue.",
+                "methodology_summary": "Verified SRM, ran z-test/Fisher on conversion, and Welch/MWU/Bootstrap on revenue.",
+                "claims": [
+                    {
+                        "claim_id": "C1",
+                        "claim_type": "assumption_and_quality",
+                        "support_level": "strong_support",
+                        "effect_direction": "not_applicable",
+                        "confidence_level": "high",
+                        "statement": "Randomization balance passed SRM verification.",
+                        "evidence_keys": ["srm_chi2_p_value"],
+                        "cited_values": {"srm_chi2_p_value": ledger["srm_chi2_p_value"]["value"]},
+                    },
+                    {
+                        "claim_id": "C2",
+                        "claim_type": "primary_finding",
+                        "support_level": "moderate_or_tentative",
+                        "effect_direction": "positive",
+                        "confidence_level": "medium",
+                        "statement": "Treatment variant lifted conversion rate.",
+                        "evidence_keys": ["converted_abs_diff", "converted_z_p_value"],
+                        "cited_values": {
+                            "converted_abs_diff": ledger["converted_abs_diff"]["value"],
+                            "converted_z_p_value": ledger["converted_z_p_value"]["value"],
+                        },
+                    },
+                ],
+                "limitations": ["Revenue distribution violated normality requiring non-parametric and winsorized checks."],
+                "recommendations": ["Evaluate long-term cohort retention alongside pricing lift."],
+            },
+        )
+        res6 = runner.invoke(app, ["submit-report", "--run", rid, "--input", str(report_file), "--runs-dir", str(runs_dir), "--json-out"])
+        assert res6.exit_code == 0, res6.output
+        out6 = json.loads(res6.output)
+        assert out6["warnings"] == []
+        assert out6["report"]["evidence_audit"]["cited_value_fidelity_rate"] == 1.0
+        md_text = Path(out6["markdown_path"]).read_text(encoding="utf-8")
+        assert "## Stage 5 Assumption Checks Summary" in md_text
+        assert "| `srm_chi2_p_value` |" in md_text and "`OK`" in md_text
+
+    res_cmp = runner.invoke(app, ["compare-runs", "s6_cat_1", "s6_cat_2", "--runs-dir", str(runs_dir), "--json-out"])
+    assert res_cmp.exit_code == 0, res_cmp.output
+    s6 = json.loads(res_cmp.output)["stage6_report"]
+    assert s6["overall_verdict_agreement"] == 1.0
+    assert s6["claim_conclusions_jaccard"] == 1.0
+    assert s6["cited_value_fidelity_rates"] == [1.0, 1.0]
