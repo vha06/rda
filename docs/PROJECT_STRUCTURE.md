@@ -36,7 +36,7 @@ reliable-agentic-systems/
 │       ├── __init__.py                         # Khai báo package `rda` và phiên bản
 │       ├── __main__.py                         # Cho phép chạy CLI qua `python -m rda`
 │       ├── cli.py                              # Giao diện dòng lệnh Typer gồm 14 lệnh cho toàn bộ vòng đời 6 giai đoạn + describe-stage + approve-plan + compare-runs
-│       ├── runtime.py                          # Thư viện helper để script Agent đọc dữ liệu, chạy tiền xử lý tất định chống rò rỉ (GĐ4) và ghi `prep_steps`/metrics/tables chuẩn hóa trong sandbox
+│       ├── runtime.py                          # Thư viện helper tất định để Agent tiền xử lý chống rò rỉ (GĐ4) và chạy phân tích chuẩn hóa key, ghi `assumption_checks`/metrics/tables (GĐ5)
 │       │
 │       ├── catalogs/                           # Danh mục lựa chọn bán mở có phiên bản (Semi-Open Extensible Catalogs)
 │       │   ├── __init__.py                     # Export các danh mục và type alias chuẩn
@@ -52,7 +52,7 @@ reliable-agentic-systems/
 │       │   ├── stage2_profile.py               # `DeterministicProfile`, `DataProfile`, `DataWarning`, `SemanticColumnNote`, `StructuredAnomaly` cho Giai đoạn 2 (theo danh mục bán mở v1.0)
 │       │   ├── stage3_plan.py                  # `AnalysisPlan`, `PlanStep`, `AssumptionCheck`, `ReplanTrigger` cho Giai đoạn 3 (theo danh mục bán mở v1.0)
 │       │   ├── stage4_prep.py                  # `PrepResult`, `PrepDiffSummary`, `PrepAudit`, `PrepStepRecord`, `SplitInfo`, `AttemptRecord` cho Giai đoạn 4
-│       │   ├── stage5_execution.py             # `ExecutionOutputs`, `MetricsLedger`, `MetricEntry` cho Giai đoạn 5
+│       │   ├── stage5_execution.py             # `ExecutionOutputs`, `ExecutionAudit`, `AssumptionCheckResult`, `MetricsLedger`, `MetricEntry` cho Giai đoạn 5
 │       │   └── stage6_report.py                # `FinalReport`, `AnalyticalClaim` cho Giai đoạn 6
 │       │
 │       ├── core/                               # Tầng lõi quản lý trạng thái, kiểm soát chuyển giai đoạn và sandbox

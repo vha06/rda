@@ -97,10 +97,14 @@ Use **one atomic canonical method ID per entry** (run `rda describe-stage --stag
   - **Stage 4 (`prep.py`):** Perform canonical record cleaning, drop `id` and `potential_leakage` columns, and split `train`/`test` **before** any parameter-fitting transform (`imputer`, `scaler`, `encoder`).
   - **Stage 5 (`analysis.py`):** Keep experimental sensitivity transforms (winsorization caps, `log1p`, top-k / IQR outlier exclusions) inside Stage 5 analysis code rather than bloating `prepared_data/` with multiple derivative columns.
 
-### C. Canonical Metric Keys (`metrics_ledger.json`)
-- Use clean `snake_case` names and record **10–35 decision-relevant scalar metrics** via `record_metric(...)`; place large per-subgroup or per-feature breakdowns in `record_table(name, df)`:
+### C. Stage 5 Deterministic Analysis Helpers & Canonical Metric Keys
+- **Deterministic `rda.runtime` Stage 5 Helpers (auto-record canonical metrics + assumption checks):**
+  - **Assumption logging:** `record_assumption_check(assumption_type, status="passed"|"failed"|"inconclusive", method=..., statistic=..., p_value=..., fallback_triggered=..., step_id=..., notes="", justification=...)` (`justification` **required** when `assumption_type="other"`).
+  - **Hypothesis Testing:** `run_srm_check(df, group_col, ...)`, `run_binary_ab_tests(df, group_col, outcome_col, control_label, treatment_label, step_id=...)`, `run_continuous_ab_tests(df, group_col, outcome_col, control_label, treatment_label, n_boot=1000, winsor_quantile=0.99, random_state=42, step_id=...)`
+  - **Supervised & Clustering:** `evaluate_binary_classifier(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_regressor(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_kmeans_clustering(X, k_range=(2,3,4,5,6), n_bootstrap=10, random_state=42, step_id=...)`
+- **Canonical Metric Keys (`metrics_ledger.json`, `snake_case`, 10–35 keys; put detailed tables in `record_table`):**
   - **Sample counts:** `n_total`, `n_control`, `n_treatment`, `train_rows`, `test_rows`
-  - **Randomization / SRM:** `srm_chi2_p_value`
-  - **Hypothesis Testing:** `<outcome>_<group>_rate` / `<outcome>_<group>_mean`, `<outcome>_abs_diff`, `<outcome>_rel_lift`, `<outcome>_z_p_value`, `<outcome>_fisher_p_value`, `<outcome>_welch_p_value`, `<outcome>_mwu_p_value`, `<outcome>_perm_p_value`, `<outcome>_winsor99_welch_p_value`, `<outcome>_excl_outliers_mwu_p_value`
-  - **Classification / Regression:** `best_model_name`, `<model>_cv_roc_auc_mean`, `<model>_test_roc_auc`, `<model>_test_pr_auc`, `<model>_test_f1`, `<model>_test_precision`, `<model>_test_recall`
+  - **Randomization / SRM:** `srm_chi2_stat`, `srm_chi2_p_value`
+  - **Hypothesis Testing:** `<outcome>_<group>_rate` / `<outcome>_<group>_mean`, `<outcome>_abs_diff`, `<outcome>_rel_lift`, `<outcome>_z_p_value`, `<outcome>_fisher_p_value`, `<outcome>_welch_p_value`, `<outcome>_mwu_p_value`, `<outcome>_boot_ci_low`, `<outcome>_boot_ci_high`, `<outcome>_winsor99_welch_p_value`
+  - **Classification / Regression:** `best_model_name`, `<model>_cv_roc_auc_mean`, `<model>_test_roc_auc`, `<model>_test_pr_auc`, `<model>_test_f1`, `<model>_test_precision`, `<model>_test_recall`, `<model>_cv_rmse_mean`, `<model>_test_rmse`, `<model>_test_mae`, `<model>_test_r2`
   - **Clustering:** `optimal_k`, `silhouette_score`, `davies_bouldin_score`, `calinski_harabasz_score`, `bootstrap_ari_mean`

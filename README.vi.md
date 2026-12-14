@@ -394,9 +394,33 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 </details>
 
 ### Stage 5 — Thực thi Phân tích & Khai phá (`rda exec-analysis`)
-- **Công việc thực hiện:** Agent chạy kiểm định thống kê, phân cụm hoặc huấn luyện mô hình trên đúng dữ liệu đã hash ở Stage 4 bên trong `SandboxExecutor`, ghi các chỉ số định lượng chính vào `workspace/metrics_ledger.json` qua `record_metric(...)` và các bảng tổng hợp vào `artifacts/tables/` qua `record_table(...)`. Kết quả được đóng gói thành `05_execution_outputs.json`.
-  - **Local Code Retry vs. Bounded Re-plan:** Lỗi cú pháp/kỹ thuật được sửa cục bộ ngay trong Stage 4/5 (`attempts[]`) mà không đổi kế hoạch; ngược lại, khi phát hiện giả định thống kê bị vi phạm (vd. dữ liệu lệch nặng làm méo t-test), Agent gọi `rda replan` kèm `ReplanTrigger` (bị giới hạn bởi `max_replans`), làm mới lại Stage 4–6 theo kế hoạch mới.
-- **Ý nghĩa:** Ngăn các lỗi phương pháp luận âm thầm bằng kiểm định giả định và tái lập kế hoạch có kiểm soát, đồng thời thu thập sổ cái số liệu có cấu trúc thay vì chỉ đọc văn bản `stdout` tự do.
+- **Công việc thực hiện:** Trước khi chạy `analysis.py` trong `SandboxExecutor`, `rda exec-analysis` tự động xóa sạch `artifacts/`, `metrics_ledger.json` và `assumption_checks.json` cũ. Agent chạy kiểm định, phân cụm hoặc huấn luyện mô hình trên đúng dữ liệu đã hash ở Stage 4 — ưu tiên dùng các helper tất định trong `rda.runtime` (`run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `evaluate_binary_classifier`, `evaluate_regressor`, `evaluate_kmeans_clustering`) hoặc tự viết code tùy biến kèm `record_metric(...)`, `record_table(...)` và `record_assumption_check(...)`. Khi chạy xong, `rda` xác minh lại mã SHA-256 của `prepared_data/` và chạy **`ExecutionAudit`** (`PREP_HASH_MISMATCH`, `NON_FINITE_METRIC_VALUE`, `NON_CANONICAL_METRIC_KEY`, `METRIC_LEDGER_BLOATED`, `STAGE3_STEP_UNCOVERED`, `STAGE3_ASSUMPTION_UNCHECKED`, `FAILED_ASSUMPTION_NO_FALLBACK`) lưu vào `05_execution_outputs.json`.
+  - **Local Code Retry vs. Bounded Re-plan:** Lỗi cú pháp/kỹ thuật được sửa cục bộ ngay trong Stage 4/5 (`attempts[]`) mà không đổi kế hoạch; ngược lại, khi phát hiện giả định thống kê bị vi phạm (vd. dữ liệu lệch nặng làm méo t-test), Agent ghi nhận `status="failed"` kèm `fallback_triggered` hoặc gọi `rda replan` kèm `ReplanTrigger` (bị giới hạn bởi `max_replans`), làm mới lại Stage 4–6 theo kế hoạch mới.
+- **Ý nghĩa:** Tránh sót artifact cũ giữa các lần thử lại, triệt tiêu hiện tượng tự đặt tên chỉ số lung tung (`Metric key Jaccard`), gắn kiểm định giả định với phương án dự phòng tường minh, và đảm bảo mọi số liệu Stage 5 đều khớp đúng dữ liệu Stage 4.
+
+<details>
+<summary><strong>Hàm phân tích chuẩn hóa Stage 5 (<code>rda.runtime</code>) &amp; Kiểm toán tự động ExecutionAudit — Bấm để mở rộng</strong></summary>
+
+**1. Bộ hàm phân tích &amp; kiểm tra giả định tất định trong `rda.runtime`**
+
+| Hàm hỗ trợ | Kết quả chuẩn hóa &amp; Kiểm tra giả định đi kèm |
+| :--- | :--- |
+| `run_srm_check(df, group_col, ...)` | Ghi `n_total`, `n_<group>`, `srm_chi2_stat`, `srm_chi2_p_value` + kiểm tra `sample_ratio_mismatch` (`ChiSquareSRM`). |
+| `run_binary_ab_tests(...)` | Ghi `<out>_<ctrl>_rate`, `<out>_<treat>_rate`, `<out>_abs_diff`, `<out>_rel_lift`, `<out>_z_p_value`, `<out>_fisher_p_value`. |
+| `run_continuous_ab_tests(..., random_state=42)` | Tự chạy `ShapiroWilk` (`normality`) &amp; `LeveneTest` (`homogeneity_of_variance`); xuất Welch, Mann-Whitney U, Bootstrap CI 95% và Winsorized Welch. |
+| `evaluate_binary_classifier(..., cv=5, random_state=42)` | Stratified CV trên `train` + đánh giá `test` (`cv_roc_auc_mean`, `test_roc_auc`, `test_pr_auc`, `test_f1`, `test_precision`, `test_recall`). |
+| `evaluate_regressor(..., cv=5, random_state=42)` | KFold CV RMSE trên `train` + đánh giá `test` (`cv_rmse_mean`, `test_rmse`, `test_mae`, `test_r2`). |
+| `evaluate_kmeans_clustering(X, k_range=..., random_state=42)` | Quét `k` (lưu bảng `clustering_k_sweep`), ghi `cluster_stability` bootstrap ARI và các chỉ số nội tại. |
+| `record_assumption_check(assumption_type, status, method, ...)` | Lối mở ghi kiểm tra giả định tùy biến (bắt buộc `justification` nếu chọn `other`). |
+
+**2. Kiểm toán tự động hậu thực thi (`ExecutionAudit` + `validate_stage5`)**
+- `PREP_HASH_MISMATCH`: dữ liệu trong `prepared_data/` bị thay đổi so với Stage 4 (`04_prep_result.json`).
+- `NON_FINITE_METRIC_VALUE` &amp; `NON_CANONICAL_METRIC_KEY`: phát hiện chỉ số `NaN`/`Inf` hoặc tên khóa không chuẩn `snake_case`.
+- `METRIC_LEDGER_BLOATED`: cảnh báo nếu ghi >50 chỉ số đơn lẻ (khuyến nghị gom bảng qua `record_table()`).
+- `STAGE3_STEP_UNCOVERED` &amp; `STAGE3_ASSUMPTION_UNCHECKED`: kiểm tra các `step_id` và `assumptions_to_check` từ Stage 3 đã được phủ đủ hay chưa.
+- `FAILED_ASSUMPTION_NO_FALLBACK`: cảnh báo giả định `failed` nhưng thiếu `fallback_triggered`.
+
+</details>
 
 ### Stage 6 — Tổng hợp nhận định & Kiểm toán bằng chứng (`rda submit-report`)
 - **Công việc thực hiện:** Agent tổng hợp `ExecutionOutputs` thành báo cáo `FinalReport` (`06_final_report.json` và `06_final_report.md`), gắn từng nhận định (`AnalyticalClaim`) với các khóa `evidence_keys` và giá trị `cited_values` cụ thể, kèm mục hạn chế (`limitations`) và khuyến nghị (`recommendations`). `rda` tự động đối soát toàn bộ khóa dẫn chứng với `metrics_ledger.json` ở Stage 5 để tính `evidence_coverage_rate`.

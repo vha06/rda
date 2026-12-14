@@ -394,9 +394,33 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 </details>
 
 ### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
-- **What happens:** The Agent runs statistical tests, clustering, or predictive models against the hash-verified Stage 4 output inside `SandboxExecutor`, logging structured scalar findings via `record_metric(...)` into `workspace/metrics_ledger.json` and summary breakdowns via `record_table(...)` into `artifacts/tables/`. Outputs are captured in `05_execution_outputs.json`.
-  - **Local Code Retry vs. Bounded Re-plan:** Syntax or runtime bugs are fixed locally within Stage 4/5 (`attempts[]`) without altering the plan; however, if statistical assumptions fail (e.g., severe non-normality invalidating a parametric test), the Agent triggers `rda replan` with a `ReplanTrigger` (capped by `max_replans`), invalidating Stage 4–6 so the pipeline re-runs cleanly under the revised plan.
-- **Why it matters:** Prevents silent methodological failures via assumption checks and bounded re-planning, while extracting machine-readable quantitative evidence instead of relying solely on free-text `stdout`.
+- **What happens:** Before running `analysis.py` inside `SandboxExecutor`, `rda exec-analysis` clears stale `artifacts/`, `metrics_ledger.json`, and `assumption_checks.json`. The Agent runs statistical tests, clustering, or predictive models against the hash-verified Stage 4 output — preferring deterministic `rda.runtime` helpers (`run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `evaluate_binary_classifier`, `evaluate_regressor`, `evaluate_kmeans_clustering`) or logging custom code via `record_metric(...)`, `record_table(...)`, and `record_assumption_check(...)`. On exit 0, `rda` re-verifies Stage 4 `prepared_data/` hashes and runs **`ExecutionAudit`** (`PREP_HASH_MISMATCH`, `NON_FINITE_METRIC_VALUE`, `NON_CANONICAL_METRIC_KEY`, `METRIC_LEDGER_BLOATED`, `STAGE3_STEP_UNCOVERED`, `STAGE3_ASSUMPTION_UNCHECKED`, `FAILED_ASSUMPTION_NO_FALLBACK`) into `05_execution_outputs.json`.
+  - **Local Code Retry vs. Bounded Re-plan:** Syntax or runtime bugs are fixed locally within Stage 4/5 (`attempts[]`) without altering the plan; however, if statistical assumptions fail (e.g., severe non-normality invalidating a parametric test), the Agent records `status="failed"` with `fallback_triggered` or triggers `rda replan` with a `ReplanTrigger` (capped by `max_replans`), invalidating Stage 4–6 so the pipeline re-runs cleanly under the revised plan.
+- **Why it matters:** Prevents stale artifacts across retries, eliminates arbitrary metric-key drift (`Metric key Jaccard`), anchors assumption checks to explicit outcomes/fallbacks, and guarantees every Stage 5 scalar came from hash-verified Stage 4 data.
+
+<details>
+<summary><strong>Stage 5 Deterministic Helpers (<code>rda.runtime</code>) &amp; Automated ExecutionAudit Checks — Click to expand</strong></summary>
+
+**1. Deterministic Analysis & Assumption Helpers in `rda.runtime`**
+
+| Helper | Canonical Outputs & Built-In Assumption Checks |
+| :--- | :--- |
+| `run_srm_check(df, group_col, ...)` | Records `n_total`, `n_<group>`, `srm_chi2_stat`, `srm_chi2_p_value` + `sample_ratio_mismatch` (`ChiSquareSRM`). |
+| `run_binary_ab_tests(...)` | Records `<out>_<ctrl>_rate`, `<out>_<treat>_rate`, `<out>_abs_diff`, `<out>_rel_lift`, `<out>_z_p_value`, `<out>_fisher_p_value`. |
+| `run_continuous_ab_tests(..., random_state=42)` | Checks `ShapiroWilk` (`normality`) & `LeveneTest` (`homogeneity_of_variance`); records Welch, Mann-Whitney U, Bootstrap 95% CI, and Winsorized Welch p-values. |
+| `evaluate_binary_classifier(..., cv=5, random_state=42)` | Stratified CV on `train` + held-out `test` metrics (`cv_roc_auc_mean`, `test_roc_auc`, `test_pr_auc`, `test_f1`, `test_precision`, `test_recall`). |
+| `evaluate_regressor(..., cv=5, random_state=42)` | KFold CV RMSE on `train` + held-out `test` metrics (`cv_rmse_mean`, `test_rmse`, `test_mae`, `test_r2`). |
+| `evaluate_kmeans_clustering(X, k_range=..., random_state=42)` | Sweeps `k` (`clustering_k_sweep` table), logs `cluster_stability` bootstrap ARI check, and records validity indices. |
+| `record_assumption_check(assumption_type, status, method, ...)` | Escape hatch to log custom assumption checks (`justification` required for `other`). |
+
+**2. Automated Post-Execution Audit (`ExecutionAudit` + `validate_stage5`)**
+- `PREP_HASH_MISMATCH`: `prepared_data/` files changed since Stage 4 (`04_prep_result.json`).
+- `NON_FINITE_METRIC_VALUE` & `NON_CANONICAL_METRIC_KEY`: detects `NaN`/`Inf` metrics or non-`snake_case` keys.
+- `METRIC_LEDGER_BLOATED`: flags >50 scalar metrics in ledger (recommending `record_table()`).
+- `STAGE3_STEP_UNCOVERED` & `STAGE3_ASSUMPTION_UNCHECKED`: verifies planned Stage 5 `step_id`s and `assumptions_to_check` were covered.
+- `FAILED_ASSUMPTION_NO_FALLBACK`: flags failed assumptions that did not log a `fallback_triggered` strategy.
+
+</details>
 
 ### Stage 6 — Insight Synthesis & Evidence Audit (`rda submit-report`)
 - **What happens:** The Agent synthesizes `ExecutionOutputs` into a structured `FinalReport` (`06_final_report.json` and `06_final_report.md`), linking every `AnalyticalClaim` to explicit `evidence_keys` and `cited_values`, plus honest `limitations` and `recommendations`. `rda` automatically audits every cited key against Stage 5 `metrics_ledger.json` and records `evidence_coverage_rate`.
