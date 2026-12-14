@@ -365,8 +365,33 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 </details>
 
 ### Stage 4 — Tiền xử lý & Chuẩn bị dữ liệu (`rda exec-prep`)
-- **Công việc thực hiện:** Agent viết script Python sử dụng `rda.runtime` (`load_raw_dataframe`, `save_prepared_dataframe`, `save_train_test`) và thực thi trong `SandboxExecutor`. Thư mục `prepared_data/` được làm sạch trước mỗi lần chạy; khi chạy thành công, `rda` tự động tính `PrepDiffSummary` (biến động số dòng/cột, tổng giá trị thiếu trước–sau, mã SHA-256 các file đầu ra) và `SplitInfo` lưu vào `04_prep_result.json`.
-- **Ý nghĩa:** Tách bạch khâu làm sạch/chia tập khỏi khâu mô hình hóa, giữ kỷ luật chia `train/test` trước khi `fit` bất kỳ bộ điền khuyết hay chuẩn hóa nào để chống rò rỉ dữ liệu (data leakage), đồng thời cố định phiên bản dữ liệu sạch bằng hash cho Stage 5.
+- **Công việc thực hiện:** Agent viết `prep.py` (ưu tiên dùng các hàm chuẩn tất định chống rò rỉ trong `rda.runtime` như `deduplicate_rows`, `drop_columns`, `normalize_string_columns`, `stratified_train_test_split`, `fit_impute_train_test`, `fit_scale_train_test`, `fit_encode_onehot_train_test`, hoặc tự viết logic đặc thù kèm `record_prep_step`) và thực thi trong `SandboxExecutor`. Trước mỗi lần chạy, `prepared_data/` được làm sạch; khi chạy xong, `rda` tự tính `PrepDiffSummary` (biến động dòng/cột, `output_columns`, SHA-256 file dữ liệu), `SplitInfo`, `prep_steps`, và thực hiện kiểm toán tự động **`PrepAudit`** (`LEAKAGE_COLUMN_REMAINING`, `ID_COLUMN_REMAINING`, `DUPLICATES_REMAINING`, `TRAIN_TEST_SCHEMA_MISMATCH`, `TRAIN_TEST_OVERLAP`, `SPLIT_SEED_MISSING`, `STAGE3_PREP_OP_UNEXECUTED`) lưu vào `04_prep_result.json`.
+- **Ý nghĩa:** Thu hẹp khoảng trống *lệch giữa kế hoạch Stage 3 và code Stage 4 (Plan–Execution Drift)*: các hàm chuẩn hóa giúp nhiều lần chạy ra cùng một dữ liệu sạch bit-for-bit, kỷ luật chỉ `fit` trên `train` chặn rò rỉ dữ liệu, và `PrepAudit` phát hiện tự động nếu còn sót cột ID/leakage hay trùng dòng `train`/`test`.
+
+<details>
+<summary><strong>Hàm tiền xử lý chuẩn hóa Stage 4 (<code>rda.runtime</code>) &amp; Kiểm toán tự động PrepAudit — Bấm để mở rộng</strong></summary>
+
+**1. Bộ hàm chuẩn tất định & chống rò rỉ trong `rda.runtime` (tự ghi vết vào `prep_steps.json`)**
+
+| Hàm / Mã thao tác (`PrepOpId`) | Vai trò & Đảm bảo chống rò rỉ / nhất quán |
+| :--- | :--- |
+| `deduplicate_rows(df)` (`drop_duplicates`) | Xóa dòng trùng chính xác, đặt lại chỉ mục tất định và ghi chênh lệch số dòng. |
+| `drop_columns(df, cols, op=...)` (`drop_column` / `flag_leakage_exclude`) | Loại cột định danh hoặc nghi rò rỉ và lưu vết danh sách cột đã bỏ. |
+| `normalize_string_columns(df, cols, case="lower")` (`normalize_strings`) | Cắt khoảng trắng thừa, gom khoảng trắng kép, chuẩn hóa hoa/thường và giữ nguyên `NaN`. |
+| `stratified_train_test_split` / `random_train_test_split` (`train_test_split`) | Chia tập với `random_state=42`, reset index và trả về `split_meta` chuẩn. |
+| `fit_impute_train_test` (`impute`) | Chỉ học median/mean/mode từ `train_df` rồi áp dụng cho cả `train_df` và `test_df`. |
+| `fit_scale_train_test` (`scale_features`) | Chỉ `fit` `StandardScaler` / `RobustScaler` trên `train_df` rồi chuẩn hóa 2 tập. |
+| `fit_encode_onehot_train_test` (`encode_categorical`) | Chỉ `fit` `OneHotEncoder(handle_unknown='ignore')` trên `train_df`, cố định thứ tự cột. |
+| `record_prep_step(op, columns, details, justification)` (`other`) | Lối mở ghi vết cho phép biến đổi pandas tùy biến (bắt buộc `justification` nếu chọn `other`). |
+
+**2. Kiểm toán toàn vẹn dữ liệu tự động (`PrepAudit` + `validate_stage4`)**
+- `LEAKAGE_COLUMN_REMAINING`: cảnh báo nếu vẫn còn sót cột nghi rò rỉ trong `prepared_data/`.
+- `ID_COLUMN_REMAINING`: cảnh báo nếu còn sót cột ID dù Stage 1 bật `exclude_identifiers`.
+- `DUPLICATES_REMAINING`: cảnh báo nếu vẫn còn dòng trùng dù Stage 3 đã lên kế hoạch khử trùng lặp.
+- `TRAIN_TEST_SCHEMA_MISMATCH` & `TRAIN_TEST_OVERLAP`: cảnh báo nếu `train`/`test` lệch cột hoặc có dòng trùng rò rỉ giữa hai tập.
+- `SPLIT_SEED_MISSING` & `STAGE3_PREP_OP_UNEXECUTED`: cảnh báo nếu thiếu `random_state` trong `split_meta.json` hoặc bỏ sót thao tác `preprocessing_ops` đã chốt ở Stage 3.
+
+</details>
 
 ### Stage 5 — Thực thi Phân tích & Khai phá (`rda exec-analysis`)
 - **Công việc thực hiện:** Agent chạy kiểm định thống kê, phân cụm hoặc huấn luyện mô hình trên đúng dữ liệu đã hash ở Stage 4 bên trong `SandboxExecutor`, ghi các chỉ số định lượng chính vào `workspace/metrics_ledger.json` qua `record_metric(...)` và các bảng tổng hợp vào `artifacts/tables/` qua `record_table(...)`. Kết quả được đóng gói thành `05_execution_outputs.json`.

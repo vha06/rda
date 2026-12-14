@@ -365,8 +365,33 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 </details>
 
 ### Stage 4 — Data Preparation (`rda exec-prep`)
-- **What happens:** The Agent writes a preparation script using `rda.runtime` (`load_raw_dataframe`, `save_prepared_dataframe`, `save_train_test`) and executes it inside `SandboxExecutor`. Before each run, `prepared_data/` is cleared; after exit 0, `rda` computes `PrepDiffSummary` (before/after row & column counts, missing-value delta, SHA-256 of outputs) and `SplitInfo` into `04_prep_result.json`.
-- **Why it matters:** Isolates data cleaning and train/test splitting from modeling, enforces clean-before-split / fit-on-train-only discipline to prevent data leakage, and produces a hash-verified dataset snapshot for Stage 5.
+- **What happens:** The Agent writes `prep.py` (preferring deterministic, leak-free helpers in `rda.runtime` such as `deduplicate_rows`, `drop_columns`, `normalize_string_columns`, `stratified_train_test_split`, `fit_impute_train_test`, `fit_scale_train_test`, `fit_encode_onehot_train_test`, or logging custom logic via `record_prep_step`) and runs it inside `SandboxExecutor`. Before each run, `prepared_data/` is cleared; after exit 0, `rda` computes `PrepDiffSummary` (row/column deltas, `output_columns`, SHA-256 of data outputs), `SplitInfo`, `prep_steps`, and an automatic **`PrepAudit`** verified by `validate_stage4` (`LEAKAGE_COLUMN_REMAINING`, `ID_COLUMN_REMAINING`, `DUPLICATES_REMAINING`, `TRAIN_TEST_SCHEMA_MISMATCH`, `TRAIN_TEST_OVERLAP`, `SPLIT_SEED_MISSING`, `STAGE3_PREP_OP_UNEXECUTED`) into `04_prep_result.json`.
+- **Why it matters:** Bridges Stage 3 plans and Stage 5 execution without *Plan–Execution Drift*: shared deterministic helpers eliminate arbitrary pandas variations, train-only `fit_*` transforms stop data leakage, and `PrepAudit` catches leftover ID/leakage columns or split overlaps automatically.
+
+<details>
+<summary><strong>Stage 4 Deterministic Helpers (<code>rda.runtime</code>) &amp; Automated PrepAudit Checks — Click to expand</strong></summary>
+
+**1. Deterministic & Leak-Free Helpers in `rda.runtime` (`prep_steps.json` auto-logged)**
+
+| Helper / Op (`PrepOpId`) | Role & Leakage / Consistency Guarantee |
+| :--- | :--- |
+| `deduplicate_rows(df)` (`drop_duplicates`) | Drops exact duplicates, resets index deterministically, logs row delta. |
+| `drop_columns(df, cols, op=...)` (`drop_column` / `flag_leakage_exclude`) | Drops identifier or suspected-leakage columns and records exclusions. |
+| `normalize_string_columns(df, cols, case="lower")` (`normalize_strings`) | Strips whitespace, collapses spaces, unifies case while preserving `NaN`. |
+| `stratified_train_test_split` / `random_train_test_split` (`train_test_split`) | Splits with fixed `random_state=42`, resets indices, builds `split_meta`. |
+| `fit_impute_train_test` (`impute`) | Learns medians/means/modes strictly from `train_df` and fills both splits. |
+| `fit_scale_train_test` (`scale_features`) | Fits `StandardScaler` / `RobustScaler` strictly on `train_df` only. |
+| `fit_encode_onehot_train_test` (`encode_categorical`) | Fits `OneHotEncoder(handle_unknown='ignore')` on `train_df` with fixed column order. |
+| `record_prep_step(op, columns, details, justification)` (`other`) | Escape hatch to log custom pandas transforms (requires `justification` for `other`). |
+
+**2. Automated Post-Prep Integrity Audit (`PrepAudit` + `validate_stage4`)**
+- `LEAKAGE_COLUMN_REMAINING`: flagged if declared leakage columns remain in `prepared_data/`.
+- `ID_COLUMN_REMAINING`: flagged if declared identifiers remain despite `exclude_identifiers`.
+- `DUPLICATES_REMAINING`: flagged if duplicates remain despite Stage 3 deduplication plan.
+- `TRAIN_TEST_SCHEMA_MISMATCH` & `TRAIN_TEST_OVERLAP`: flagged if `train`/`test` differ in columns/order or share identical rows.
+- `SPLIT_SEED_MISSING` & `STAGE3_PREP_OP_UNEXECUTED`: flagged if `fix_random_seed` lacked `random_state` in `split_meta.json` or planned Stage 3 `preprocessing_ops` were skipped.
+
+</details>
 
 ### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
 - **What happens:** The Agent runs statistical tests, clustering, or predictive models against the hash-verified Stage 4 output inside `SandboxExecutor`, logging structured scalar findings via `record_metric(...)` into `workspace/metrics_ledger.json` and summary breakdowns via `record_table(...)` into `artifacts/tables/`. Outputs are captured in `05_execution_outputs.json`.

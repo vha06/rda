@@ -87,9 +87,15 @@ Use **one atomic canonical method ID per entry** (run `rda describe-stage --stag
 - **Clustering & EDA:** `DescriptiveSummaryStats`, `KMeans`, `HierarchicalClustering`, `SilhouetteAnalysis`, `PCA`
 - **Custom Extension:** `other` (with `custom_methods` / `custom_method_name` + `justification`)
 
-### B. Stage 4 vs. Stage 5 Responsibility Boundary
-- **Stage 4 (`prep.py`):** Perform canonical record cleaning (deduplication, string whitespace/casing normalization, invalid value nullification), drop `id` and `potential_leakage` columns, and perform `train`/`test` splitting (`random_state=42`) **before** any parameter-fitting transform (`imputer`, `scaler`, `encoder`).
-- **Stage 5 (`analysis.py`):** Keep experimental sensitivity transforms (winsorization caps, `log1p`, top-k / IQR outlier exclusions) inside Stage 5 analysis code rather than bloating `prepared_data/` with multiple derivative columns.
+### B. Stage 4 Deterministic Helpers (`rda.runtime`) & Stage 4/5 Boundary
+- **Deterministic `rda.runtime` Stage 4 Helpers (auto-log to `prepared_data/prep_steps.json`):**
+  - Cleaning & exclusions: `deduplicate_rows(df, subset=None)`, `drop_columns(df, columns, op="drop_column" | "flag_leakage_exclude")`, `normalize_string_columns(df, columns, case="lower")`
+  - Splitting (`random_state=42`): `stratified_train_test_split(df, target_col, test_size=0.2, random_state=42)`, `random_train_test_split(df, test_size=0.2, random_state=42)` → returns `(train_df, test_df, split_meta)`
+  - Train-only transforms (zero leakage): `fit_impute_train_test(train_df, test_df, num_cols=..., cat_cols=..., numeric_strategy="median")`, `fit_scale_train_test(train_df, test_df, num_cols, method="standard" | "robust")`, `fit_encode_onehot_train_test(train_df, test_df, cat_cols)`
+  - Custom logging (`PrepOpId`): `record_prep_step(op, columns=..., details=..., justification=...)` where `op` is `"drop_duplicates" | "drop_column" | "flag_leakage_exclude" | "normalize_strings" | "impute" | "scale_features" | "encode_categorical" | "log_or_power_transform" | "winsorize_or_clip" | "train_test_split" | "other"` (`justification` **required** if `op="other"`).
+- **Stage 4 vs. Stage 5 Responsibility Boundary:**
+  - **Stage 4 (`prep.py`):** Perform canonical record cleaning, drop `id` and `potential_leakage` columns, and split `train`/`test` **before** any parameter-fitting transform (`imputer`, `scaler`, `encoder`).
+  - **Stage 5 (`analysis.py`):** Keep experimental sensitivity transforms (winsorization caps, `log1p`, top-k / IQR outlier exclusions) inside Stage 5 analysis code rather than bloating `prepared_data/` with multiple derivative columns.
 
 ### C. Canonical Metric Keys (`metrics_ledger.json`)
 - Use clean `snake_case` names and record **10–35 decision-relevant scalar metrics** via `record_metric(...)`; place large per-subgroup or per-feature breakdowns in `record_table(name, df)`:

@@ -91,9 +91,10 @@ rda approve-plan --run <run_id> --note "User confirmed plan v1"
 ### Stage 4 — Data Preparation (`rda exec-prep`)
 Write `runs/<run_id>/workspace/tmp/prep.py` using `rda.runtime`:
 - Load raw data via `load_raw_dataframe()`.
-- Perform canonical record-level cleaning (deduplication, string normalization, impossible-value nullification) and drop `id` / `potential_leakage` columns.
-- For supervised tasks, call `train_test_split(..., random_state=42)` **BEFORE** fitting any imputer, scaler, or encoder, then persist via `save_train_test(train_df, test_df, split_meta={...})`.
-- For EDA, clustering, or hypothesis testing, persist via `save_prepared_dataframe(df)`. Keep experimental sensitivity transforms (winsorization, log1p, outlier-drop subsets) in Stage 5 so `prepared_data/` stays canonical.
+- **Prefer the deterministic `rda.runtime` prep helpers** (see [references/schemas_and_conventions.md](references/schemas_and_conventions.md)) so repeated runs remain reproducible and auto-log `prep_steps.json`: `deduplicate_rows`, `drop_columns` (`op="flag_leakage_exclude"` for leakage), `normalize_string_columns`, `stratified_train_test_split` / `random_train_test_split` (`random_state=42`), and train-only `fit_impute_train_test`, `fit_scale_train_test`, `fit_encode_onehot_train_test`.
+- For specialized pandas transforms outside those helpers, write custom code and record it explicitly via `record_prep_step("other", columns=[...], justification="...")`.
+- Persist outputs via `save_train_test(train_df, test_df, split_meta=split_meta)` (supervised) or `save_prepared_dataframe(df)` (EDA/clustering/hypothesis testing). Keep experimental sensitivity transforms (winsorization, `log1p`, outlier-drop subsets) in Stage 5 so `prepared_data/` stays canonical.
+- `rda exec-prep` automatically computes `PrepDiffSummary` (including `output_columns`) and `PrepAudit` (checking remaining ID/leakage columns, duplicates, train/test schema match, train/test overlap, and split seed).
 ```bash
 rda exec-prep --run <run_id> --script runs/<run_id>/workspace/tmp/prep.py
 ```
