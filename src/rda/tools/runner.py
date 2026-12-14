@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -15,8 +17,10 @@ from rda.core.state import RunManager, sha256_file, utc_now_iso
 from rda.policies import get_policy
 from rda.schemas import (
     AnalysisPlan,
+    AssumptionCheckResult,
     AttemptRecord,
     DataProfile,
+    ExecutionAudit,
     ExecutionOutputs,
     MetricsLedger,
     PrepAudit,
@@ -337,6 +341,10 @@ def run_analysis_script(
 
     if run_mgr.metrics_ledger_path.exists():
         run_mgr.metrics_ledger_path.unlink()
+    checks_path = run_mgr.workspace_dir / "assumption_checks.json"
+    if checks_path.exists():
+        checks_path.unlink()
+    _clear_directory_files(run_mgr.artifacts_dir)
 
     res = SandboxExecutor.run_script(
         script_path=dest_path,
@@ -366,6 +374,13 @@ def run_analysis_script(
         raw_ledger = json.loads(run_mgr.metrics_ledger_path.read_text(encoding="utf-8"))
         ledger = MetricsLedger.model_validate(raw_ledger)
 
+    assumption_checks: list[AssumptionCheckResult] = []
+    if checks_path.exists():
+        raw_checks = json.loads(checks_path.read_text(encoding="utf-8"))
+        assumption_checks = [
+            AssumptionCheckResult.model_validate(c) for c in raw_checks
+        ]
+
     artifact_files: dict[str, str] = {}
     if run_mgr.artifacts_dir.exists():
         for f in sorted(run_mgr.artifacts_dir.rglob("*")):
@@ -374,19 +389,75 @@ def run_analysis_script(
                 artifact_files[rel] = sha256_file(f)
 
     policy_warnings: list[str] = []
+    prep_hashes_verified = True
     if res.exit_code == 0:
+        plan_file = run_mgr.latest_plan_filename()
+        assert plan_file is not None
+        plan = AnalysisPlan.model_validate(run_mgr.load_json(plan_file))
+        task_spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
+
+        prep_hashes_verified = bool(prep_hashes) and all(
+            (run_mgr.prepared_dir / fname).exists()
+            and sha256_file(run_mgr.prepared_dir / fname) == expected_hash
+            for fname, expected_hash in prep_hashes.items()
+        )
+        non_finite_keys = sorted(
+            k
+            for k, entry in ledger.metrics.items()
+            if isinstance(entry.value, float)
+            and (math.isnan(entry.value) or math.isinf(entry.value))
+        )
+        canonical_re = re.compile(r"^[a-z][a-z0-9_]*$")
+        non_canonical_keys = sorted(
+            k for k in ledger.metrics.keys() if not canonical_re.match(k)
+        )
+        covered_steps = sorted(
+            {entry.step_id for entry in ledger.metrics.values() if entry.step_id}
+            | {chk.step_id for chk in assumption_checks if chk.step_id}
+        )
+        stage5_steps = [
+            s.step_id for s in plan.steps if s.stage_target == "stage5_execution"
+        ]
+        uncovered_steps = [sid for sid in stage5_steps if sid not in set(covered_steps)]
+        checked_assumptions = sorted({chk.assumption_type for chk in assumption_checks})
+        planned_assumptions = [
+            a.assumption_type
+            for a in plan.assumptions_to_check
+            if a.assumption_type is not None
+        ]
+        unchecked_assumptions = sorted(
+            {a for a in planned_assumptions if a not in set(checked_assumptions)}
+        )
+        failed_no_fb = sorted(
+            {
+                chk.assumption_type
+                for chk in assumption_checks
+                if chk.status == "failed"
+                and not (chk.fallback_triggered and chk.fallback_triggered.strip())
+            }
+        )
+        exec_audit = ExecutionAudit(
+            prep_hashes_verified=prep_hashes_verified,
+            metric_count=len(ledger.metrics),
+            non_finite_metric_keys=non_finite_keys,
+            non_canonical_metric_keys=non_canonical_keys,
+            covered_step_ids=covered_steps,
+            uncovered_stage5_step_ids=uncovered_steps,
+            checked_assumption_types=checked_assumptions,
+            unchecked_assumption_types=unchecked_assumptions,
+            failed_assumptions_without_fallback=failed_no_fb,
+        )
+
         outputs = ExecutionOutputs(
             plan_version=run_mgr.manifest.plan_version,
             prep_data_hashes=prep_hashes,
             status="success",
             attempts=all_attempts,
             metrics_ledger=ledger,
+            assumption_checks=assumption_checks,
+            execution_audit=exec_audit,
             artifact_files=artifact_files,
         )
-        plan_file = run_mgr.latest_plan_filename()
-        assert plan_file is not None
-        plan = AnalysisPlan.model_validate(run_mgr.load_json(plan_file))
-        task_spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
         policy = get_policy(run_mgr.manifest.policy)
         p_res = policy.validate_stage5(outputs, plan, task_spec)
         policy_warnings = p_res.warnings
@@ -402,6 +473,7 @@ def run_analysis_script(
             status="failed",
             attempts=all_attempts,
             metrics_ledger=ledger,
+            assumption_checks=assumption_checks,
             artifact_files=artifact_files,
         )
         _, out_hash = run_mgr.save_json("05_execution_outputs.json", outputs)
@@ -422,6 +494,8 @@ def run_analysis_script(
                 "attempt": attempt_num,
                 "exit_code": res.exit_code,
                 "metric_count": len(ledger.metrics),
+                "assumption_check_count": len(assumption_checks),
+                "prep_hashes_verified": prep_hashes_verified,
                 "policy_warnings": policy_warnings,
             },
         )

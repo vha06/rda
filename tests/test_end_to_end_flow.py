@@ -1265,3 +1265,245 @@ def test_stage4_runtime_helpers_e2e_and_compare_runs_metrics(tmp_path: Path) -> 
     assert s4["output_hash_agreement"] == 1.0
     assert s4["output_columns_jaccard"] == 1.0
     assert s4["executed_prep_ops_jaccard"] == 1.0
+
+
+def test_stage5_runtime_helpers_artifact_cleanup_and_compare_runs_metrics(
+    tmp_path: Path,
+) -> None:
+    runs_dir = tmp_path / "runs"
+    ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
+    spec_file = _write_json(
+        tmp_path / "ab_spec_s5.json",
+        {
+            "objective": "Compare pricing variants on conversion and revenue",
+            "task_type": "hypothesis_testing",
+            "inference_goal": "comparative_statistical",
+            "column_roles": [
+                {"column": "user_id", "role": "identifier"},
+                {"column": "variant", "role": "treatment_or_group"},
+                {"column": "device_type", "role": "predictor_or_covariate"},
+                {"column": "session_duration_sec", "role": "predictor_or_covariate"},
+                {"column": "converted", "role": "primary_outcome"},
+                {"column": "revenue_usd", "role": "secondary_outcome"},
+            ],
+            "required_deliverables": [
+                "randomization_srm_check",
+                "statistical_significance_test",
+                "sensitivity_robustness_check",
+            ],
+            "methodological_constraints": ["exclude_identifiers", "fix_random_seed"],
+        },
+    )
+    prof_file = _write_json(
+        tmp_path / "ab_prof_s5.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "user_id", "semantic_role": "id"},
+                {"column": "variant", "semantic_role": "categorical_feature"},
+                {"column": "device_type", "semantic_role": "categorical_feature"},
+                {"column": "session_duration_sec", "semantic_role": "continuous_feature"},
+                {"column": "converted", "semantic_role": "target"},
+                {"column": "revenue_usd", "semantic_role": "continuous_feature"},
+            ],
+            "structured_anomalies": [
+                {
+                    "column": "revenue_usd",
+                    "anomaly_type": "zero_inflation",
+                    "severity": "warning",
+                    "recommended_action": "robust_or_nonparametric",
+                }
+            ],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready for Stage 4/5 A/B evaluation.",
+        },
+    )
+    plan_file = _write_json(
+        tmp_path / "ab_plan_s5.json",
+        {
+            "strategy_summary": "Drop user_id, run SRM, binary conversion tests, and continuous revenue tests.",
+            "steps": [
+                {
+                    "step_id": "prep_clean",
+                    "stage_target": "stage4_prep",
+                    "description": "Drop user_id",
+                    "method": "DropIdAndLeakage",
+                },
+                {
+                    "step_id": "srm_check",
+                    "stage_target": "stage5_execution",
+                    "description": "Check SRM",
+                    "method": "ChiSquareSRM",
+                    "depends_on": ["prep_clean"],
+                },
+                {
+                    "step_id": "test_conv",
+                    "stage_target": "stage5_execution",
+                    "description": "Test conversion rate",
+                    "method": "TwoProportionZTest",
+                    "depends_on": ["srm_check"],
+                },
+                {
+                    "step_id": "test_rev",
+                    "stage_target": "stage5_execution",
+                    "description": "Test revenue with assumption checks and winsorized/bootstrap sensitivity",
+                    "method": "MannWhitneyU",
+                    "parameters": {"random_state": 42},
+                    "depends_on": ["srm_check"],
+                },
+            ],
+            "preprocessing_ops": ["drop_column", "robust_or_nonparametric"],
+            "selected_methods": [
+                "DropIdAndLeakage",
+                "ChiSquareSRM",
+                "TwoProportionZTest",
+                "MannWhitneyU",
+                "BootstrapCI",
+            ],
+            "evaluation_metrics": ["p_value", "effect_size_abs", "confidence_interval"],
+            "assumptions_to_check": [
+                {
+                    "assumption_type": "sample_ratio_mismatch",
+                    "assumption": "Equal allocation",
+                    "check_method": "ChiSquareSRM",
+                    "fallback_strategy": "Audit assignment",
+                },
+                {
+                    "assumption_type": "normality",
+                    "assumption": "Revenue normality",
+                    "check_method": "ShapiroWilk",
+                    "fallback_strategy": "MannWhitneyU + WinsorizedMeanSensitivity + BootstrapCI",
+                },
+                {
+                    "assumption_type": "homogeneity_of_variance",
+                    "assumption": "Equal variance",
+                    "check_method": "LeveneTest",
+                    "fallback_strategy": "WelchTTest + MannWhitneyU",
+                },
+            ],
+            "split_strategy": "full_sample_inference",
+        },
+    )
+
+    prep_script = tmp_path / "ab_prep_s5.py"
+    prep_script.write_text(
+        "\n".join(
+            [
+                "from rda.runtime import drop_columns, load_raw_dataframe, save_prepared_dataframe",
+                "df = drop_columns(load_raw_dataframe(), ['user_id'], op='drop_column')",
+                "save_prepared_dataframe(df)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    analysis_script = tmp_path / "ab_analysis_s5.py"
+    analysis_script.write_text(
+        "\n".join(
+            [
+                "from rda.runtime import (",
+                "    load_prepared_data,",
+                "    record_table,",
+                "    run_binary_ab_tests,",
+                "    run_continuous_ab_tests,",
+                "    run_srm_check,",
+                ")",
+                "df = load_prepared_data()['prepared']",
+                "run_srm_check(df, 'variant', step_id='srm_check')",
+                "run_binary_ab_tests(df, 'variant', 'converted', 'control', 'treatment', step_id='test_conv')",
+                "run_continuous_ab_tests(df, 'variant', 'revenue_usd', 'control', 'treatment', n_boot=300, random_state=42, step_id='test_rev')",
+                "record_table('variant_summary', df.groupby('variant', as_index=False)[['converted', 'revenue_usd']].mean())",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    for rid in ("s5_det_1", "s5_det_2"):
+        assert (
+            runner.invoke(
+                app,
+                [
+                    "init-run",
+                    "--dataset",
+                    str(ab_csv),
+                    "--query",
+                    "Test Stage 5 helpers",
+                    "--run-id",
+                    rid,
+                    "--mode",
+                    "autonomous",
+                    "--runs-dir",
+                    str(runs_dir),
+                ],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-task-spec", "--run", rid, "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["profile-data", "--run", rid, "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-profile", "--run", rid, "--input", str(prof_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-plan", "--run", rid, "--input", str(plan_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["exec-prep", "--run", rid, "--script", str(prep_script), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+
+        # Plant a stale file inside artifacts/ to verify Stage 5 wipes stale artifacts cleanly
+        stale_file = runs_dir / rid / "artifacts" / "stale_old.txt"
+        stale_file.parent.mkdir(parents=True, exist_ok=True)
+        stale_file.write_text("stale", encoding="utf-8")
+
+        res5 = runner.invoke(
+            app,
+            ["exec-analysis", "--run", rid, "--script", str(analysis_script), "--runs-dir", str(runs_dir), "--json-out"],
+        )
+        assert res5.exit_code == 0, res5.output
+        out5 = json.loads(res5.output)
+        assert out5["warnings"] == []
+        exec_out = out5["execution_outputs"]
+        assert "stale_old.txt" not in exec_out["artifact_files"]
+        assert "tables/variant_summary.csv" in exec_out["artifact_files"]
+        audit = exec_out["execution_audit"]
+        assert audit["prep_hashes_verified"] is True
+        assert audit["uncovered_stage5_step_ids"] == []
+        assert audit["unchecked_assumption_types"] == []
+        assert audit["failed_assumptions_without_fallback"] == []
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "s5_det_1", "s5_det_2", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    s5 = json.loads(res_cmp.output)["stage5_execution"]
+    assert s5["metric_key_jaccard"] == 1.0
+    assert s5["assumption_types_jaccard"] == 1.0
+    assert s5["assumption_outcomes_jaccard"] == 1.0
+    assert s5["executed_step_ids_jaccard"] == 1.0
+    for st in s5["numeric_metric_stats"].values():
+        assert st["cv"] == 0.0

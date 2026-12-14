@@ -238,9 +238,36 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
                 "cv": cv,
             }
 
+    assumption_type_sets = [
+        {
+            a.get("assumption_type")
+            for a in item.get("assumption_checks", [])
+            if a.get("assumption_type")
+        }
+        for item in s5_items
+        if item.get("assumption_checks")
+    ]
+    assumption_outcome_sets = [
+        {
+            (a.get("assumption_type"), a.get("status"))
+            for a in item.get("assumption_checks", [])
+            if a.get("assumption_type")
+        }
+        for item in s5_items
+        if item.get("assumption_checks")
+    ]
+    executed_step_sets = [
+        set((item.get("execution_audit") or {}).get("covered_step_ids", []))
+        for item in s5_items
+        if (item.get("execution_audit") or {}).get("covered_step_ids")
+    ]
+
     stage5_summary = {
         "runs_present": len(s5_items),
         "metric_key_jaccard": _mean_pairwise_jaccard(metric_key_sets),
+        "assumption_types_jaccard": _mean_pairwise_jaccard(assumption_type_sets),
+        "assumption_outcomes_jaccard": _mean_pairwise_jaccard(assumption_outcome_sets),
+        "executed_step_ids_jaccard": _mean_pairwise_jaccard(executed_step_sets),
         "common_metric_keys": common_keys,
         "union_metric_keys": union_keys,
         "numeric_metric_stats": numeric_metric_stats,
@@ -362,6 +389,22 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     md_lines.extend(
         [
             f"| Stage 5 (Execution) | Metric key Jaccard | `{stage5_summary['metric_key_jaccard']}` |",
+        ]
+    )
+    if stage5_summary["assumption_types_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 5 (Execution) | Assumption types Jaccard | `{stage5_summary['assumption_types_jaccard']}` |"
+        )
+    if stage5_summary["assumption_outcomes_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 5 (Execution) | Assumption outcomes Jaccard | `{stage5_summary['assumption_outcomes_jaccard']}` |"
+        )
+    if stage5_summary["executed_step_ids_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 5 (Execution) | Executed step IDs Jaccard | `{stage5_summary['executed_step_ids_jaccard']}` |"
+        )
+    md_lines.extend(
+        [
             f"| Stage 6 (Report) | Cited evidence Jaccard | `{stage6_summary['cited_evidence_jaccard']}` |",
             "",
         ]

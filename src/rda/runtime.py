@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 
 from rda.core.state import to_json_safe, utc_now_iso
 from rda.schemas.stage4_prep import PrepStepRecord
+from rda.schemas.stage5_execution import AssumptionCheckResult
 
 
 @dataclass(frozen=True)
@@ -453,3 +457,470 @@ def fit_encode_onehot_train_test(
         details={"fit_on": "train_only", "added_columns": enc_cols},
     )
     return tr, te
+
+
+# ---------------------------------------------------------------------------
+# Stage 5 Execution, Assumption Checking & Canonical Metric Helpers
+# ---------------------------------------------------------------------------
+
+
+def _slugify(text: Any) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", str(text).strip().lower()).strip("_")
+    return slug or "val"
+
+
+def record_assumption_check(
+    assumption_type: str,
+    status: Literal["passed", "failed", "inconclusive"],
+    method: str,
+    statistic: float | None = None,
+    p_value: float | None = None,
+    fallback_triggered: str | None = None,
+    step_id: str | None = None,
+    notes: str = "",
+    justification: str | None = None,
+) -> dict[str, Any]:
+    """Record a structured Stage 5 assumption test result into workspace/assumption_checks.json."""
+    ctx = load_run_context()
+    checks_path = ctx.metrics_file.parent / "assumption_checks.json"
+    checks_path.parent.mkdir(parents=True, exist_ok=True)
+    record = AssumptionCheckResult(
+        assumption_type=assumption_type,  # type: ignore[arg-type]
+        status=status,
+        method=method,
+        statistic=to_json_safe(round(float(statistic), 6))
+        if statistic is not None and not math.isnan(float(statistic))
+        else None,
+        p_value=to_json_safe(round(float(p_value), 6))
+        if p_value is not None and not math.isnan(float(p_value))
+        else None,
+        fallback_triggered=fallback_triggered,
+        step_id=step_id,
+        notes=notes,
+        justification=justification,
+    )
+    existing: list[dict[str, Any]] = []
+    if checks_path.exists():
+        existing = json.loads(checks_path.read_text(encoding="utf-8"))
+    dumped = record.model_dump()
+    existing.append(dumped)
+    checks_path.write_text(
+        json.dumps(existing, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return dumped
+
+
+def _maybe_record_metric(
+    key: str,
+    value: Any,
+    unit: str | None = None,
+    step_id: str | None = None,
+    notes: str | None = None,
+) -> None:
+    if os.environ.get("RDA_METRICS_FILE"):
+        record_metric(key=key, value=value, unit=unit, step_id=step_id, notes=notes)
+
+
+def _maybe_record_table(name: str, df: pd.DataFrame) -> None:
+    if os.environ.get("RDA_ARTIFACTS_DIR") and os.environ.get("RDA_METRICS_FILE"):
+        record_table(name=name, df=df)
+
+
+def _maybe_record_assumption_check(**kwargs: Any) -> None:
+    if os.environ.get("RDA_METRICS_FILE"):
+        record_assumption_check(**kwargs)
+
+
+def run_srm_check(
+    df: pd.DataFrame,
+    group_col: str,
+    expected_ratios: dict[str, float] | None = None,
+    alpha: float = 0.001,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Run Pearson Chi-Square Sample Ratio Mismatch check and emit canonical sample counts."""
+    from scipy.stats import chisquare
+
+    series = df[group_col].dropna().astype(str)
+    counts = series.value_counts().to_dict()
+    groups = sorted(expected_ratios.keys()) if expected_ratios else sorted(counts.keys())
+    observed = [int(counts.get(g, 0)) for g in groups]
+    total = int(sum(observed))
+
+    if expected_ratios:
+        ratio_sum = sum(expected_ratios[g] for g in groups)
+        expected = [total * (expected_ratios[g] / ratio_sum) for g in groups]
+    else:
+        expected = [total / len(groups)] * len(groups) if groups else []
+
+    chi2_stat, p_val = chisquare(observed, f_exp=expected)
+    chi2_f = round(float(chi2_stat), 6)
+    p_f = round(float(p_val), 6)
+    status: Literal["passed", "failed"] = "passed" if float(p_val) >= alpha else "failed"
+
+    out: dict[str, Any] = {"n_total": total}
+    _maybe_record_metric("n_total", total, unit="rows", step_id=step_id)
+    for g in groups:
+        key = f"n_{_slugify(g)}"
+        cnt = int(counts.get(g, 0))
+        out[key] = cnt
+        _maybe_record_metric(key, cnt, unit="rows", step_id=step_id)
+
+    out["srm_chi2_stat"] = chi2_f
+    out["srm_chi2_p_value"] = p_f
+    _maybe_record_metric("srm_chi2_stat", chi2_f, unit="chi2", step_id=step_id)
+    _maybe_record_metric("srm_chi2_p_value", p_f, unit="p_value", step_id=step_id)
+    _maybe_record_assumption_check(
+        assumption_type="sample_ratio_mismatch",
+        status=status,
+        method="ChiSquareSRM",
+        statistic=chi2_f,
+        p_value=p_f,
+        fallback_triggered=None
+        if status == "passed"
+        else "Audit randomization pipeline and stratify/reweight group effect",
+        step_id=step_id,
+    )
+    return out
+
+
+def run_binary_ab_tests(
+    df: pd.DataFrame,
+    group_col: str,
+    outcome_col: str,
+    control_label: Any,
+    treatment_label: Any,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Compare binary outcome across control vs treatment using Two-Proportion Z & Fisher Exact."""
+    from scipy.stats import fisher_exact, norm
+
+    c_series = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(control_label), outcome_col],
+        errors="coerce",
+    ).dropna()
+    t_series = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(treatment_label), outcome_col],
+        errors="coerce",
+    ).dropna()
+
+    n_c, n_t = int(len(c_series)), int(len(t_series))
+    k_c, k_t = int((c_series > 0).sum()), int((t_series > 0).sum())
+    rate_c = k_c / n_c if n_c > 0 else 0.0
+    rate_t = k_t / n_t if n_t > 0 else 0.0
+    abs_diff = rate_t - rate_c
+    rel_lift = (abs_diff / rate_c) if rate_c > 0 else None
+
+    p_pool = (k_c + k_t) / (n_c + n_t) if (n_c + n_t) > 0 else 0.0
+    se = math.sqrt(p_pool * (1.0 - p_pool) * (1.0 / n_c + 1.0 / n_t)) if (n_c > 0 and n_t > 0) else 0.0
+    z_p = float(2.0 * (1.0 - norm.cdf(abs(abs_diff / se)))) if se > 0 else 1.0
+    _, fisher_p = fisher_exact([[k_c, max(n_c - k_c, 0)], [k_t, max(n_t - k_t, 0)]], alternative="two-sided")
+
+    out_slug = _slugify(outcome_col)
+    ctrl_slug = _slugify(control_label)
+    treat_slug = _slugify(treatment_label)
+
+    metrics = {
+        f"{out_slug}_{ctrl_slug}_rate": round(rate_c, 6),
+        f"{out_slug}_{treat_slug}_rate": round(rate_t, 6),
+        f"{out_slug}_abs_diff": round(abs_diff, 6),
+        f"{out_slug}_rel_lift": round(rel_lift, 6) if rel_lift is not None else None,
+        f"{out_slug}_z_p_value": round(z_p, 6),
+        f"{out_slug}_fisher_p_value": round(float(fisher_p), 6),
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics
+
+
+def run_continuous_ab_tests(
+    df: pd.DataFrame,
+    group_col: str,
+    outcome_col: str,
+    control_label: Any,
+    treatment_label: Any,
+    n_boot: int = 1000,
+    winsor_quantile: float = 0.99,
+    random_state: int = 42,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Run ShapiroWilk, Levene, Welch t-test, Mann-Whitney U, Bootstrap CI, and Winsorized sensitivity."""
+    from scipy.stats import levene, mannwhitneyu, shapiro, ttest_ind
+
+    c_arr = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(control_label), outcome_col],
+        errors="coerce",
+    ).dropna().to_numpy(dtype=float)
+    t_arr = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(treatment_label), outcome_col],
+        errors="coerce",
+    ).dropna().to_numpy(dtype=float)
+
+    # Normality assumption checks (ShapiroWilk capped at 5000 per SciPy limit)
+    norm_p_vals: list[float] = []
+    for arr in (c_arr, t_arr):
+        sub = arr[:5000]
+        if len(sub) >= 3 and float(np.std(sub)) > 0:
+            _, p_s = shapiro(sub)
+            norm_p_vals.append(float(p_s))
+    if norm_p_vals:
+        min_norm_p = min(norm_p_vals)
+        norm_status: Literal["passed", "failed", "inconclusive"] = (
+            "passed" if min_norm_p >= 0.05 else "failed"
+        )
+    else:
+        min_norm_p = None
+        norm_status = "inconclusive"
+    _maybe_record_assumption_check(
+        assumption_type="normality",
+        status=norm_status,
+        method="ShapiroWilk",
+        p_value=min_norm_p,
+        fallback_triggered=None
+        if norm_status == "passed"
+        else "MannWhitneyU + WinsorizedMeanSensitivity + BootstrapCI",
+        step_id=step_id,
+    )
+
+    # Homogeneity of variance check (Levene)
+    _, lev_p = levene(c_arr, t_arr)
+    lev_status: Literal["passed", "failed"] = "passed" if float(lev_p) >= 0.05 else "failed"
+    _maybe_record_assumption_check(
+        assumption_type="homogeneity_of_variance",
+        status=lev_status,
+        method="LeveneTest",
+        p_value=float(lev_p),
+        fallback_triggered=None if lev_status == "passed" else "WelchTTest + MannWhitneyU",
+        step_id=step_id,
+    )
+
+    mean_c = float(np.mean(c_arr))
+    mean_t = float(np.mean(t_arr))
+    abs_diff = mean_t - mean_c
+    rel_lift = (abs_diff / mean_c) if abs(mean_c) > 1e-12 else None
+
+    _, welch_p = ttest_ind(t_arr, c_arr, equal_var=False)
+    _, mwu_p = mannwhitneyu(t_arr, c_arr, alternative="two-sided")
+
+    rng = np.random.default_rng(random_state)
+    boot_diffs = np.empty(n_boot, dtype=float)
+    n_c, n_t = len(c_arr), len(t_arr)
+    for i in range(n_boot):
+        c_s = c_arr[rng.integers(0, n_c, size=n_c)]
+        t_s = t_arr[rng.integers(0, n_t, size=n_t)]
+        boot_diffs[i] = float(np.mean(t_s) - np.mean(c_s))
+    ci_low, ci_high = np.percentile(boot_diffs, [2.5, 97.5])
+
+    upper_cap = float(np.quantile(np.concatenate([c_arr, t_arr]), winsor_quantile))
+    _, win_welch_p = ttest_ind(
+        np.clip(t_arr, None, upper_cap),
+        np.clip(c_arr, None, upper_cap),
+        equal_var=False,
+    )
+
+    out_slug = _slugify(outcome_col)
+    ctrl_slug = _slugify(control_label)
+    treat_slug = _slugify(treatment_label)
+    win_pct = int(round(winsor_quantile * 100))
+
+    metrics: dict[str, Any] = {
+        f"{out_slug}_{ctrl_slug}_mean": round(mean_c, 6),
+        f"{out_slug}_{treat_slug}_mean": round(mean_t, 6),
+        f"{out_slug}_abs_diff": round(abs_diff, 6),
+        f"{out_slug}_rel_lift": round(rel_lift, 6) if rel_lift is not None else None,
+        f"{out_slug}_welch_p_value": round(float(welch_p), 6),
+        f"{out_slug}_mwu_p_value": round(float(mwu_p), 6),
+        f"{out_slug}_boot_ci_low": round(float(ci_low), 6),
+        f"{out_slug}_boot_ci_high": round(float(ci_high), 6),
+        f"{out_slug}_winsor{win_pct}_welch_p_value": round(float(win_welch_p), 6),
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics
+
+
+def evaluate_binary_classifier(
+    model: Any,
+    X_train: pd.DataFrame,
+    y_train: Any,
+    X_test: pd.DataFrame,
+    y_test: Any,
+    model_name: str,
+    cv: int = 5,
+    random_state: int = 42,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Run StratifiedKFold CV on train, fit on train, evaluate test binary metrics."""
+    from sklearn.base import clone
+    from sklearn.metrics import (
+        average_precision_score,
+        f1_score,
+        precision_score,
+        recall_score,
+        roc_auc_score,
+    )
+    from sklearn.model_selection import StratifiedKFold
+
+    y_tr = np.asarray(y_train)
+    y_te = np.asarray(y_test)
+    skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
+    cv_scores: list[float] = []
+    for tr_idx, va_idx in skf.split(X_train, y_tr):
+        est = clone(model)
+        X_tr_f = X_train.iloc[tr_idx] if hasattr(X_train, "iloc") else X_train[tr_idx]
+        X_va_f = X_train.iloc[va_idx] if hasattr(X_train, "iloc") else X_train[va_idx]
+        est.fit(X_tr_f, y_tr[tr_idx])
+        if hasattr(est, "predict_proba"):
+            prob = est.predict_proba(X_va_f)[:, 1]
+        else:
+            prob = est.decision_function(X_va_f)
+        cv_scores.append(float(roc_auc_score(y_tr[va_idx], prob)))
+
+    fitted = clone(model)
+    fitted.fit(X_train, y_tr)
+    if hasattr(fitted, "predict_proba"):
+        test_prob = fitted.predict_proba(X_test)[:, 1]
+    else:
+        test_prob = fitted.decision_function(X_test)
+    test_pred = fitted.predict(X_test)
+
+    m_slug = _slugify(model_name)
+    metrics = {
+        f"{m_slug}_cv_roc_auc_mean": round(float(np.mean(cv_scores)), 6),
+        f"{m_slug}_test_roc_auc": round(float(roc_auc_score(y_te, test_prob)), 6),
+        f"{m_slug}_test_pr_auc": round(float(average_precision_score(y_te, test_prob)), 6),
+        f"{m_slug}_test_f1": round(float(f1_score(y_te, test_pred, zero_division=0)), 6),
+        f"{m_slug}_test_precision": round(float(precision_score(y_te, test_pred, zero_division=0)), 6),
+        f"{m_slug}_test_recall": round(float(recall_score(y_te, test_pred, zero_division=0)), 6),
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics
+
+
+def evaluate_regressor(
+    model: Any,
+    X_train: pd.DataFrame,
+    y_train: Any,
+    X_test: pd.DataFrame,
+    y_test: Any,
+    model_name: str,
+    cv: int = 5,
+    random_state: int = 42,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Run KFold CV RMSE on train, fit on train, evaluate test RMSE, MAE, and R^2."""
+    from sklearn.base import clone
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+    from sklearn.model_selection import KFold
+
+    y_tr = np.asarray(y_train, dtype=float)
+    y_te = np.asarray(y_test, dtype=float)
+    kf = KFold(n_splits=cv, shuffle=True, random_state=random_state)
+    cv_rmses: list[float] = []
+    for tr_idx, va_idx in kf.split(X_train):
+        est = clone(model)
+        X_tr_f = X_train.iloc[tr_idx] if hasattr(X_train, "iloc") else X_train[tr_idx]
+        X_va_f = X_train.iloc[va_idx] if hasattr(X_train, "iloc") else X_train[va_idx]
+        est.fit(X_tr_f, y_tr[tr_idx])
+        pred = est.predict(X_va_f)
+        cv_rmses.append(float(math.sqrt(mean_squared_error(y_tr[va_idx], pred))))
+
+    fitted = clone(model)
+    fitted.fit(X_train, y_tr)
+    test_pred = fitted.predict(X_test)
+    test_rmse = float(math.sqrt(mean_squared_error(y_te, test_pred)))
+
+    m_slug = _slugify(model_name)
+    metrics = {
+        f"{m_slug}_cv_rmse_mean": round(float(np.mean(cv_rmses)), 6),
+        f"{m_slug}_test_rmse": round(test_rmse, 6),
+        f"{m_slug}_test_mae": round(float(mean_absolute_error(y_te, test_pred)), 6),
+        f"{m_slug}_test_r2": round(float(r2_score(y_te, test_pred)), 6),
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics
+
+
+def evaluate_kmeans_clustering(
+    X: pd.DataFrame | Any,
+    k_range: tuple[int, ...] = (2, 3, 4, 5, 6),
+    n_bootstrap: int = 10,
+    random_state: int = 42,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Sweep k for KMeans, select optimal_k by silhouette, and compute bootstrap ARI stability."""
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import (
+        adjusted_rand_score,
+        calinski_harabasz_score,
+        davies_bouldin_score,
+        silhouette_score,
+    )
+
+    X_arr = np.asarray(X, dtype=float)
+    sweep_rows: list[dict[str, Any]] = []
+    best_k = k_range[0]
+    best_sil = -2.0
+    best_db = 0.0
+    best_ch = 0.0
+    best_labels: np.ndarray | None = None
+
+    for k in k_range:
+        km = KMeans(n_clusters=k, n_init=10, random_state=random_state)
+        labels = km.fit_predict(X_arr)
+        sil = float(silhouette_score(X_arr, labels))
+        db = float(davies_bouldin_score(X_arr, labels))
+        ch = float(calinski_harabasz_score(X_arr, labels))
+        sweep_rows.append(
+            {
+                "k": int(k),
+                "silhouette_score": round(sil, 6),
+                "davies_bouldin_score": round(db, 6),
+                "calinski_harabasz_score": round(ch, 6),
+            }
+        )
+        if sil > best_sil:
+            best_sil = sil
+            best_db = db
+            best_ch = ch
+            best_k = int(k)
+            best_labels = labels
+
+    assert best_labels is not None
+    _maybe_record_table("clustering_k_sweep", pd.DataFrame(sweep_rows))
+
+    rng = np.random.default_rng(random_state)
+    n = X_arr.shape[0]
+    aris: list[float] = []
+    for _ in range(n_bootstrap):
+        idx = rng.choice(n, size=n, replace=True)
+        km_boot = KMeans(n_clusters=best_k, n_init=10, random_state=random_state)
+        km_boot.fit(X_arr[idx])
+        boot_preds = km_boot.predict(X_arr)
+        aris.append(float(adjusted_rand_score(best_labels, boot_preds)))
+    ari_mean = float(np.mean(aris)) if aris else 0.0
+
+    _maybe_record_assumption_check(
+        assumption_type="cluster_stability",
+        status="passed" if ari_mean >= 0.70 else "failed",
+        method="KMeansBootstrapARI",
+        statistic=round(ari_mean, 6),
+        fallback_triggered=None
+        if ari_mean >= 0.70
+        else "Inspect alternative k or HierarchicalClustering",
+        step_id=step_id,
+    )
+
+    metrics = {
+        "optimal_k": int(best_k),
+        "silhouette_score": round(best_sil, 6),
+        "davies_bouldin_score": round(best_db, 6),
+        "calinski_harabasz_score": round(best_ch, 6),
+        "bootstrap_ari_mean": round(ari_mean, 6),
+    }
+    for k_name, val in metrics.items():
+        _maybe_record_metric(k_name, val, step_id=step_id)
+    return metrics

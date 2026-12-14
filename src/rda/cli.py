@@ -733,15 +733,15 @@ def exec_analysis(
             )
             raise typer.Exit(code=1)
 
-        _emit(
-            payload,
-            json_out,
-            [
-                f"[Stage 5] Analysis attempt #{attempt.attempt} SUCCEEDED in {attempt.duration_sec}s",
-                f"Recorded metrics ({len(outputs.metrics_ledger.metrics)}): {list(outputs.metrics_ledger.metrics.keys())}",
-                f"Artifacts: {list(outputs.artifact_files.keys())}",
-            ],
-        )
+        summary_lines = [
+            f"[Stage 5] Analysis attempt #{attempt.attempt} SUCCEEDED in {attempt.duration_sec}s",
+            f"Recorded metrics ({len(outputs.metrics_ledger.metrics)}): {list(outputs.metrics_ledger.metrics.keys())}",
+            f"Assumption checks: {len(outputs.assumption_checks)} | Prep hashes verified: {outputs.execution_audit.prep_hashes_verified if outputs.execution_audit else None}",
+            f"Artifacts: {list(outputs.artifact_files.keys())}",
+        ]
+        for w in warnings:
+            summary_lines.append(f"  [Warning] {w}")
+        _emit(payload, json_out, summary_lines)
     except typer.Exit:
         raise
     except Exception as exc:

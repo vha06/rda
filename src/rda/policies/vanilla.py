@@ -407,10 +407,50 @@ class VanillaPolicy(BasePolicy):
         self, exec_outputs: ExecutionOutputs, plan: AnalysisPlan, task_spec: TaskSpec
     ) -> PolicyResult:
         warnings: list[str] = []
-        if exec_outputs.status == "success" and not exec_outputs.metrics_ledger.metrics:
+        if exec_outputs.status != "success":
+            return PolicyResult(ok=True, warnings=warnings)
+
+        if not exec_outputs.metrics_ledger.metrics:
             warnings.append(
                 "Stage 5 succeeded but no quantitative metrics were recorded via rda.runtime.record_metric."
             )
+
+        if any(a.assumption_type == "other" for a in exec_outputs.assumption_checks):
+            warnings.append(
+                "CATALOG_EXTENSION_USED: Stage 5 logged custom assumption_type='other'."
+            )
+
+        audit = exec_outputs.execution_audit
+        if audit is not None:
+            if not audit.prep_hashes_verified:
+                warnings.append(
+                    "PREP_HASH_MISMATCH: Files in prepared_data/ do not match SHA-256 recorded in 04_prep_result.json."
+                )
+            if audit.non_finite_metric_keys:
+                warnings.append(
+                    f"NON_FINITE_METRIC_VALUE: Metric(s) {audit.non_finite_metric_keys} contain NaN or Inf values."
+                )
+            if audit.non_canonical_metric_keys:
+                warnings.append(
+                    f"NON_CANONICAL_METRIC_KEY: Metric key(s) {audit.non_canonical_metric_keys} do not follow snake_case convention."
+                )
+            if audit.metric_count > 50:
+                warnings.append(
+                    f"METRIC_LEDGER_BLOATED: Recorded {audit.metric_count} scalar metrics (>50); move granular breakdowns into record_table()."
+                )
+            if audit.uncovered_stage5_step_ids:
+                warnings.append(
+                    f"STAGE3_STEP_UNCOVERED: Stage 5 plan step_id(s) {audit.uncovered_stage5_step_ids} have no linked metrics or assumption checks."
+                )
+            if audit.unchecked_assumption_types:
+                warnings.append(
+                    f"STAGE3_ASSUMPTION_UNCHECKED: Stage 3 planned assumption(s) {audit.unchecked_assumption_types} were not logged via record_assumption_check."
+                )
+            if audit.failed_assumptions_without_fallback:
+                warnings.append(
+                    f"FAILED_ASSUMPTION_NO_FALLBACK: Failed assumption check(s) {audit.failed_assumptions_without_fallback} omit fallback_triggered."
+                )
+
         return PolicyResult(ok=True, warnings=warnings)
 
     def validate_stage6(

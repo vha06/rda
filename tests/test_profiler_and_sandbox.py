@@ -10,14 +10,25 @@ from rda.core.sandbox import SandboxExecutor
 from rda.runtime import (
     deduplicate_rows,
     drop_columns,
+    evaluate_binary_classifier,
+    evaluate_kmeans_clustering,
+    evaluate_regressor,
     fit_encode_onehot_train_test,
     fit_impute_train_test,
     fit_scale_train_test,
     normalize_string_columns,
     random_train_test_split,
+    run_binary_ab_tests,
+    run_continuous_ab_tests,
+    run_srm_check,
     stratified_train_test_split,
 )
-from rda.schemas import ColumnRoleAssignment, PrepStepRecord, TaskSpec
+from rda.schemas import (
+    AssumptionCheckResult,
+    ColumnRoleAssignment,
+    PrepStepRecord,
+    TaskSpec,
+)
 from rda.tools.ingestion import load_tabular_file
 from rda.tools.profiler import compute_deterministic_profile
 
@@ -175,3 +186,83 @@ def test_stage4_runtime_helpers_are_deterministic_and_leak_free() -> None:
     tr_rand, te_rand, rand_meta = random_train_test_split(deduplicate_rows(df), test_size=0.2, random_state=42)
     assert len(tr_rand) + len(te_rand) == 10
     assert rand_meta["random_state"] == 42
+
+
+def test_stage5_runtime_analysis_helpers_are_deterministic() -> None:
+    import re
+    from pydantic import ValidationError
+    from sklearn.linear_model import LogisticRegression, Ridge
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        AssumptionCheckResult(
+            assumption_type="other",
+            status="passed",
+            method="CustomCheck",
+        )
+
+    rng = np.random.default_rng(42)
+    canonical_re = re.compile(r"^[a-z][a-z0-9_]*$")
+
+    # A/B test helpers
+    n = 120
+    ab_df = pd.DataFrame(
+        {
+            "variant": ["control"] * 60 + ["treatment"] * 60,
+            "converted": np.concatenate([rng.binomial(1, 0.2, 60), rng.binomial(1, 0.4, 60)]),
+            "revenue_usd": np.concatenate([rng.exponential(10.0, 60), rng.exponential(20.0, 60)]),
+        }
+    )
+    srm1 = run_srm_check(ab_df, "variant")
+    srm2 = run_srm_check(ab_df, "variant")
+    assert srm1 == srm2
+    assert srm1["n_total"] == 120 and srm1["srm_chi2_p_value"] == 1.0
+
+    bin1 = run_binary_ab_tests(ab_df, "variant", "converted", "control", "treatment")
+    bin2 = run_binary_ab_tests(ab_df, "variant", "converted", "control", "treatment")
+    assert bin1 == bin2
+    assert all(canonical_re.match(k) for k in bin1)
+
+    cont1 = run_continuous_ab_tests(
+        ab_df, "variant", "revenue_usd", "control", "treatment", n_boot=300, random_state=42
+    )
+    cont2 = run_continuous_ab_tests(
+        ab_df, "variant", "revenue_usd", "control", "treatment", n_boot=300, random_state=42
+    )
+    assert cont1 == cont2
+    assert "revenue_usd_winsor99_welch_p_value" in cont1
+    assert all(canonical_re.match(k) for k in cont1)
+
+    # Classification & Regression helpers
+    X = pd.DataFrame({"f1": rng.normal(size=100), "f2": rng.normal(size=100)})
+    y_bin = (X["f1"] + rng.normal(0, 0.3, 100) > 0).astype(int)
+    y_reg = 2.0 * X["f1"] - X["f2"] + rng.normal(0, 0.2, 100)
+    clf_m1 = evaluate_binary_classifier(
+        LogisticRegression(random_state=42), X.iloc[:70], y_bin[:70], X.iloc[70:], y_bin[70:], "logreg", cv=3, random_state=42
+    )
+    clf_m2 = evaluate_binary_classifier(
+        LogisticRegression(random_state=42), X.iloc[:70], y_bin[:70], X.iloc[70:], y_bin[70:], "logreg", cv=3, random_state=42
+    )
+    assert clf_m1 == clf_m2
+    assert all(canonical_re.match(k) for k in clf_m1)
+
+    reg_m1 = evaluate_regressor(
+        Ridge(), X.iloc[:70], y_reg[:70], X.iloc[70:], y_reg[70:], "ridge", cv=3, random_state=42
+    )
+    reg_m2 = evaluate_regressor(
+        Ridge(), X.iloc[:70], y_reg[:70], X.iloc[70:], y_reg[70:], "ridge", cv=3, random_state=42
+    )
+    assert reg_m1 == reg_m2
+    assert all(canonical_re.match(k) for k in reg_m1)
+
+    # Clustering helper
+    X_clu = pd.DataFrame(
+        {
+            "x": np.concatenate([rng.normal(0, 0.3, 40), rng.normal(5, 0.3, 40)]),
+            "y": np.concatenate([rng.normal(0, 0.3, 40), rng.normal(5, 0.3, 40)]),
+        }
+    )
+    clu1 = evaluate_kmeans_clustering(X_clu, k_range=(2, 3, 4), n_bootstrap=5, random_state=42)
+    clu2 = evaluate_kmeans_clustering(X_clu, k_range=(2, 3, 4), n_bootstrap=5, random_state=42)
+    assert clu1 == clu2
+    assert clu1["optimal_k"] == 2
+    assert all(canonical_re.match(k) for k in clu1)

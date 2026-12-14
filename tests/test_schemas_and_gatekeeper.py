@@ -19,9 +19,14 @@ from rda.policies import VanillaPolicy
 from rda.schemas import (
     AnalysisPlan,
     AssumptionCheck,
+    AssumptionCheckResult,
     ColumnRoleAssignment,
     DataProfile,
     DataProfileInput,
+    ExecutionAudit,
+    ExecutionOutputs,
+    MetricEntry,
+    MetricsLedger,
     PlanStep,
     PrepAudit,
     PrepDiffSummary,
@@ -674,3 +679,98 @@ def test_stage4_prep_audit_and_policy_warnings(tmp_path: Path) -> None:
     assert "TRAIN_TEST_OVERLAP" in joined
     assert "SPLIT_SEED_MISSING" in joined
     assert "STAGE3_PREP_OP_UNEXECUTED" in joined
+
+
+def test_stage5_execution_audit_and_policy_warnings(tmp_path: Path) -> None:
+    _, raw_schema = _init_test_run(tmp_path, "s5_audit_warn")
+    spec = TaskSpec(
+        objective="Stage 5 audit warning checks",
+        task_type="classification",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="identifier")
+            if c.name == "customer_id"
+            else ColumnRoleAssignment(column=c.name, role="primary_outcome")
+            if c.name == "churned"
+            else ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        target_column="churned",
+        required_deliverables=["heldout_test_evaluation"],
+    )
+    plan = AnalysisPlan(
+        strategy_summary="Stage 5 plan for audit validation",
+        steps=[
+            PlanStep(
+                step_id="prep",
+                stage_target="stage4_prep",
+                description="Clean and split",
+                method="StratifiedTrainTestSplit",
+            ),
+            PlanStep(
+                step_id="clf",
+                stage_target="stage5_execution",
+                description="Train LogisticRegression",
+                method="LogisticRegression",
+                depends_on=["prep"],
+            ),
+            PlanStep(
+                step_id="uncovered_step",
+                stage_target="stage5_execution",
+                description="Extra sensitivity step",
+                method="BootstrapCI",
+                depends_on=["clf"],
+            ),
+        ],
+        selected_methods=["StratifiedTrainTestSplit", "LogisticRegression", "BootstrapCI"],
+        assumptions_to_check=[
+            AssumptionCheck(
+                assumption_type="no_target_leakage",
+                assumption="No leakage",
+                check_method="Verify dropped cols",
+                fallback_strategy="Drop cols",
+            )
+        ],
+        split_strategy="stratified_train_test_cv",
+    )
+
+    metrics_dict = {f"m_{i}": MetricEntry(key=f"m_{i}", value=0.5, step_id="clf") for i in range(51)}
+    metrics_dict["BadKey"] = MetricEntry(key="BadKey", value=float("nan"), step_id="clf")
+    exec_out = ExecutionOutputs(
+        plan_version=1,
+        prep_data_hashes={"train.parquet": "abc"},
+        status="success",
+        attempts=[],
+        metrics_ledger=MetricsLedger(metrics=metrics_dict),
+        assumption_checks=[
+            AssumptionCheckResult(
+                assumption_type="other",
+                status="failed",
+                method="CustomDriftTest",
+                fallback_triggered=None,
+                justification="Domain stationarity probe",
+            )
+        ],
+        execution_audit=ExecutionAudit(
+            prep_hashes_verified=False,
+            metric_count=len(metrics_dict),
+            non_finite_metric_keys=["BadKey"],
+            non_canonical_metric_keys=["BadKey"],
+            covered_step_ids=["clf"],
+            uncovered_stage5_step_ids=["uncovered_step"],
+            checked_assumption_types=["other"],
+            unchecked_assumption_types=["no_target_leakage"],
+            failed_assumptions_without_fallback=["other"],
+        ),
+    )
+
+    p_res = VanillaPolicy().validate_stage5(exec_out, plan, spec)
+    assert p_res.ok is True
+    joined = "\n".join(p_res.warnings)
+    assert "CATALOG_EXTENSION_USED" in joined
+    assert "PREP_HASH_MISMATCH" in joined
+    assert "NON_FINITE_METRIC_VALUE" in joined
+    assert "NON_CANONICAL_METRIC_KEY" in joined
+    assert "METRIC_LEDGER_BLOATED" in joined
+    assert "STAGE3_STEP_UNCOVERED" in joined
+    assert "STAGE3_ASSUMPTION_UNCHECKED" in joined
+    assert "FAILED_ASSUMPTION_NO_FALLBACK" in joined

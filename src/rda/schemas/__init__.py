@@ -43,6 +43,8 @@ from rda.schemas.stage4_prep import (
     SplitInfo,
 )
 from rda.schemas.stage5_execution import (
+    AssumptionCheckResult,
+    ExecutionAudit,
     ExecutionOutputs,
     MetricEntry,
     MetricsLedger,
@@ -55,6 +57,7 @@ __all__ = [
     "AnalyticalClaim",
     "AnomalyType",
     "AssumptionCheck",
+    "AssumptionCheckResult",
     "AssumptionTypeId",
     "AttemptRecord",
     "ColumnRole",
@@ -67,6 +70,7 @@ __all__ = [
     "DeliverableTag",
     "DeterministicProfile",
     "EvaluationMetricId",
+    "ExecutionAudit",
     "ExecutionOutputs",
     "FinalReport",
     "InferenceGoal",
