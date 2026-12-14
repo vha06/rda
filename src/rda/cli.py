@@ -689,15 +689,15 @@ def exec_prep(
             raise typer.Exit(code=1)
 
         diff = prep_res.diff_summary
-        _emit(
-            payload,
-            json_out,
-            [
-                f"[Stage 4] Preparation attempt #{attempt.attempt} SUCCEEDED in {attempt.duration_sec}s",
-                f"Shape: ({diff.raw_rows}, {diff.raw_cols}) -> ({diff.prepared_rows}, {diff.prepared_cols}) | Missing: {diff.raw_total_missing} -> {diff.prepared_total_missing}",
-                f"Split: {prep_res.split_info.model_dump() if prep_res.split_info else None}",
-            ],
-        )
+        summary_lines = [
+            f"[Stage 4] Preparation attempt #{attempt.attempt} SUCCEEDED in {attempt.duration_sec}s",
+            f"Shape: ({diff.raw_rows}, {diff.raw_cols}) -> ({diff.prepared_rows}, {diff.prepared_cols}) | Missing: {diff.raw_total_missing} -> {diff.prepared_total_missing}",
+            f"Split: {prep_res.split_info.model_dump() if prep_res.split_info else None}",
+            f"Prep steps logged: {len(prep_res.prep_steps)} | Audit remaining_ids={prep_res.prep_audit.remaining_id_columns if prep_res.prep_audit else []}, remaining_leakage={prep_res.prep_audit.remaining_leakage_columns if prep_res.prep_audit else []}",
+        ]
+        for w in warnings:
+            summary_lines.append(f"  [Warning] {w}")
+        _emit(payload, json_out, summary_lines)
     except typer.Exit:
         raise
     except Exception as exc:

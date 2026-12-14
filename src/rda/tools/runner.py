@@ -16,10 +16,13 @@ from rda.policies import get_policy
 from rda.schemas import (
     AnalysisPlan,
     AttemptRecord,
+    DataProfile,
     ExecutionOutputs,
     MetricsLedger,
+    PrepAudit,
     PrepDiffSummary,
     PrepResult,
+    PrepStepRecord,
     SplitInfo,
     TaskSpec,
     TraceEvent,
@@ -98,7 +101,9 @@ def _clear_directory_files(directory: Path) -> None:
 
 def _compute_prep_diff_and_split(
     run_mgr: RunManager,
-) -> tuple[PrepDiffSummary, SplitInfo]:
+    task_spec: TaskSpec,
+    profile: DataProfile | None = None,
+) -> tuple[PrepDiffSummary, SplitInfo, list[PrepStepRecord], PrepAudit]:
     raw_df = load_tabular_file(run_mgr.raw_dataset_path)
     raw_rows, raw_cols = int(raw_df.shape[0]), int(raw_df.shape[1])
     raw_col_set = set(map(str, raw_df.columns))
@@ -119,13 +124,21 @@ def _compute_prep_diff_and_split(
         )
 
     split_info = SplitInfo(is_split=False)
+    train_test_schema_match: bool | None = None
+    train_test_exact_overlap_rows: int | None = None
+    split_seed_recorded: bool | None = None
+
     if "train" in frames and "test" in frames:
         train_df = frames["train"]
         test_df = frames["test"]
         prep_rows = int(train_df.shape[0] + test_df.shape[0])
         prep_cols = int(train_df.shape[1])
-        prep_col_set = set(map(str, train_df.columns))
+        output_columns = [str(c) for c in train_df.columns]
+        prep_col_set = set(output_columns)
         prep_missing = int(train_df.isna().sum().sum() + test_df.isna().sum().sum())
+        remaining_dup_rows = int(
+            train_df.duplicated().sum() + test_df.duplicated().sum()
+        )
         meta_path = run_mgr.prepared_dir / "split_meta.json"
         split_meta: dict[str, Any] = {}
         if meta_path.exists():
@@ -137,12 +150,55 @@ def _compute_prep_diff_and_split(
             test_rows=int(test_df.shape[0]),
             metadata=split_meta,
         )
+        train_test_schema_match = list(map(str, train_df.columns)) == list(
+            map(str, test_df.columns)
+        )
+        if train_test_schema_match:
+            train_hashes = pd.util.hash_pandas_object(train_df, index=False)
+            test_hashes = pd.util.hash_pandas_object(test_df, index=False)
+            train_test_exact_overlap_rows = int(
+                test_hashes.isin(set(train_hashes)).sum()
+            )
+        split_seed_recorded = (
+            "random_state" in split_meta and split_meta["random_state"] is not None
+        )
     else:
         primary_df = frames.get("prepared", next(iter(frames.values())))
         prep_rows = int(primary_df.shape[0])
         prep_cols = int(primary_df.shape[1])
-        prep_col_set = set(map(str, primary_df.columns))
+        output_columns = [str(c) for c in primary_df.columns]
+        prep_col_set = set(output_columns)
         prep_missing = int(primary_df.isna().sum().sum())
+        remaining_dup_rows = int(primary_df.duplicated().sum())
+
+    prep_steps: list[PrepStepRecord] = []
+    steps_path = run_mgr.prepared_dir / "prep_steps.json"
+    if steps_path.exists():
+        raw_steps = json.loads(steps_path.read_text(encoding="utf-8"))
+        prep_steps = [PrepStepRecord.model_validate(item) for item in raw_steps]
+
+    id_cols: set[str] = set(task_spec.id_columns)
+    leak_cols: set[str] = set()
+    for cr in task_spec.column_roles:
+        if cr.role == "identifier":
+            id_cols.add(cr.column)
+        elif cr.role == "excluded_or_suspected_leakage":
+            leak_cols.add(cr.column)
+    if profile is not None:
+        for note in profile.semantic_annotations:
+            if note.semantic_role == "id":
+                id_cols.add(note.column)
+            elif note.semantic_role == "potential_leakage":
+                leak_cols.add(note.column)
+
+    prep_audit = PrepAudit(
+        remaining_id_columns=sorted(c for c in id_cols if c in prep_col_set),
+        remaining_leakage_columns=sorted(c for c in leak_cols if c in prep_col_set),
+        remaining_duplicate_rows=remaining_dup_rows,
+        train_test_schema_match=train_test_schema_match,
+        train_test_exact_overlap_rows=train_test_exact_overlap_rows,
+        split_seed_recorded=split_seed_recorded,
+    )
 
     diff = PrepDiffSummary(
         raw_rows=raw_rows,
@@ -152,11 +208,12 @@ def _compute_prep_diff_and_split(
         rows_delta=prep_rows - raw_rows,
         columns_added=sorted(prep_col_set - raw_col_set),
         columns_removed=sorted(raw_col_set - prep_col_set),
+        output_columns=output_columns,
         raw_total_missing=raw_missing,
         prepared_total_missing=prep_missing,
         output_files=output_files,
     )
-    return diff, split_info
+    return diff, split_info, prep_steps, prep_audit
 
 
 def run_prep_script(
@@ -198,19 +255,30 @@ def run_prep_script(
     all_attempts = prev_attempts + [attempt]
 
     policy_warnings: list[str] = []
+    prep_step_count = 0
     if res.exit_code == 0:
-        diff_summary, split_info = _compute_prep_diff_and_split(run_mgr)
+        plan_file = run_mgr.latest_plan_filename()
+        assert plan_file is not None
+        plan = AnalysisPlan.model_validate(run_mgr.load_json(plan_file))
+        task_spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
+        profile: DataProfile | None = None
+        if run_mgr.artifact_exists("02_data_profile.json"):
+            profile = DataProfile.model_validate(
+                run_mgr.load_json("02_data_profile.json")
+            )
+        diff_summary, split_info, prep_steps, prep_audit = _compute_prep_diff_and_split(
+            run_mgr, task_spec=task_spec, profile=profile
+        )
+        prep_step_count = len(prep_steps)
         prep_result = PrepResult(
             plan_version=run_mgr.manifest.plan_version,
             status="success",
             attempts=all_attempts,
             diff_summary=diff_summary,
             split_info=split_info,
+            prep_steps=prep_steps,
+            prep_audit=prep_audit,
         )
-        plan_file = run_mgr.latest_plan_filename()
-        assert plan_file is not None
-        plan = AnalysisPlan.model_validate(run_mgr.load_json(plan_file))
-        task_spec = TaskSpec.model_validate(run_mgr.load_json("01_task_spec.json"))
         policy = get_policy(run_mgr.manifest.policy)
         p_res = policy.validate_stage4(prep_result, plan, task_spec)
         policy_warnings = p_res.warnings
@@ -244,6 +312,7 @@ def run_prep_script(
             details={
                 "attempt": attempt_num,
                 "exit_code": res.exit_code,
+                "prep_step_count": prep_step_count,
                 "policy_warnings": policy_warnings,
             },
         )

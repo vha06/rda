@@ -4,9 +4,20 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from rda.core.sandbox import SandboxExecutor
-from rda.schemas import ColumnRoleAssignment, TaskSpec
+from rda.runtime import (
+    deduplicate_rows,
+    drop_columns,
+    fit_encode_onehot_train_test,
+    fit_impute_train_test,
+    fit_scale_train_test,
+    normalize_string_columns,
+    random_train_test_split,
+    stratified_train_test_split,
+)
+from rda.schemas import ColumnRoleAssignment, PrepStepRecord, TaskSpec
 from rda.tools.ingestion import load_tabular_file
 from rda.tools.profiler import compute_deterministic_profile
 
@@ -114,3 +125,53 @@ def test_task_aware_profiler_detects_leakage_srm_zero_inflation_and_scale_dispar
     assert ("GROUP_IMBALANCE_SRM", "variant") in warning_codes
     # Declared ID should not trigger POSSIBLE_ID_COLUMN false warning
     assert ("POSSIBLE_ID_COLUMN", "row_id") not in warning_codes
+
+
+def test_stage4_runtime_helpers_are_deterministic_and_leak_free() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="requires a non-empty justification"):
+        PrepStepRecord(op="other", columns=["x"])
+
+    df = pd.DataFrame(
+        {
+            "id": [1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            "leak": [0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1],
+            "cat": ["  Alpha ", "beta", "beta", "ALPHA", None, "gamma", "alpha ", "beta", "alpha", "gamma", "beta"],
+            "num": [10.0, 20.0, 20.0, None, 40.0, 50.0, 10.0, 20.0, 30.0, 40.0, 50.0],
+            "target": [0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1],
+        }
+    )
+
+    def _run_once() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+        d = deduplicate_rows(df)
+        d = drop_columns(d, ["id", "leak"], op="flag_leakage_exclude")
+        d = normalize_string_columns(d, ["cat"], case="lower")
+        tr, te, meta = stratified_train_test_split(d, "target", test_size=0.3, random_state=42)
+        tr, te = fit_impute_train_test(tr, te, num_cols=["num"], cat_cols=["cat"])
+        tr, te = fit_scale_train_test(tr, te, num_cols=["num"], method="standard")
+        tr, te = fit_encode_onehot_train_test(tr, te, cat_cols=["cat"])
+        return tr, te, meta
+
+    tr1, te1, meta1 = _run_once()
+    tr2, te2, meta2 = _run_once()
+
+    assert len(tr1) + len(te1) == 10  # 1 exact duplicate removed
+    assert "id" not in tr1.columns and "leak" not in tr1.columns
+    assert list(tr1.columns) == list(te1.columns)
+    assert tr1.isna().sum().sum() == 0 and te1.isna().sum().sum() == 0
+    pd.testing.assert_frame_equal(tr1, tr2)
+    pd.testing.assert_frame_equal(te1, te2)
+    assert meta1 == meta2
+    assert meta1["random_state"] == 42
+
+    # Explicitly verify train-only fit: extreme test values must NOT shift train imputation/scaling
+    train_a = pd.DataFrame({"x": [1.0, 2.0, 3.0, None]})
+    test_b = pd.DataFrame({"x": [1000.0, 2000.0, None]})
+    tr_imp, te_imp = fit_impute_train_test(train_a, test_b, num_cols=["x"], numeric_strategy="median")
+    assert tr_imp["x"].iloc[-1] == pytest.approx(2.0)
+    assert te_imp["x"].iloc[-1] == pytest.approx(2.0)
+
+    tr_rand, te_rand, rand_meta = random_train_test_split(deduplicate_rows(df), test_size=0.2, random_state=42)
+    assert len(tr_rand) + len(te_rand) == 10
+    assert rand_meta["random_state"] == 42

@@ -35,8 +35,11 @@ from rda.schemas.stage3_plan import (
 )
 from rda.schemas.stage4_prep import (
     AttemptRecord,
+    PrepAudit,
     PrepDiffSummary,
+    PrepOpId,
     PrepResult,
+    PrepStepRecord,
     SplitInfo,
 )
 from rda.schemas.stage5_execution import (
@@ -71,8 +74,11 @@ __all__ = [
     "MetricEntry",
     "MetricsLedger",
     "PlanStep",
+    "PrepAudit",
     "PrepDiffSummary",
+    "PrepOpId",
     "PrepResult",
+    "PrepStepRecord",
     "RawColumnInfo",
     "RawSchemaSnapshot",
     "ReadinessStatus",

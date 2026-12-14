@@ -185,16 +185,26 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     s4_items = [r["stage4"] for r in runs_data if r["stage4"] is not None]
     prep_shapes: list[tuple[int | None, int | None]] = []
     prep_hash_signatures: list[tuple[tuple[str, str], ...]] = []
+    output_col_sets: list[set[str]] = []
+    executed_op_sets: list[set[str]] = []
     for item in s4_items:
         diff = item.get("diff_summary") or {}
         prep_shapes.append((diff.get("prepared_rows"), diff.get("prepared_cols")))
         out_files = diff.get("output_files") or {}
         prep_hash_signatures.append(tuple(sorted(out_files.items())))
+        if diff.get("output_columns"):
+            output_col_sets.append(set(diff.get("output_columns", [])))
+        if item.get("prep_steps"):
+            executed_op_sets.append(
+                {s.get("op") for s in item.get("prep_steps", []) if s.get("op")}
+            )
     stage4_summary = {
         "runs_present": len(s4_items),
         "prepared_shapes": [list(s) for s in prep_shapes],
         "shape_agreement": _exact_agreement_rate(prep_shapes),
         "output_hash_agreement": _exact_agreement_rate(prep_hash_signatures),
+        "output_columns_jaccard": _mean_pairwise_jaccard(output_col_sets),
+        "executed_prep_ops_jaccard": _mean_pairwise_jaccard(executed_op_sets),
         "prep_attempts": [r["manifest"].get("prep_attempts", 0) for r in runs_data],
     }
 
@@ -339,6 +349,18 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         [
             f"| Stage 4 (Prep) | Prepared shape agreement | `{stage4_summary['shape_agreement']}` |",
             f"| Stage 4 (Prep) | Output hash agreement | `{stage4_summary['output_hash_agreement']}` |",
+        ]
+    )
+    if stage4_summary["output_columns_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 4 (Prep) | Output columns Jaccard | `{stage4_summary['output_columns_jaccard']}` |"
+        )
+    if stage4_summary["executed_prep_ops_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 4 (Prep) | Executed prep ops Jaccard | `{stage4_summary['executed_prep_ops_jaccard']}` |"
+        )
+    md_lines.extend(
+        [
             f"| Stage 5 (Execution) | Metric key Jaccard | `{stage5_summary['metric_key_jaccard']}` |",
             f"| Stage 6 (Report) | Cited evidence Jaccard | `{stage6_summary['cited_evidence_jaccard']}` |",
             "",

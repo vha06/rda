@@ -295,14 +295,112 @@ class VanillaPolicy(BasePolicy):
         self, prep_result: PrepResult, plan: AnalysisPlan, task_spec: TaskSpec
     ) -> PolicyResult:
         warnings: list[str] = []
+        if prep_result.status != "success":
+            return PolicyResult(ok=True, warnings=warnings)
+
         if (
             task_spec.task_type in {"classification", "regression"}
-            and prep_result.status == "success"
             and (prep_result.split_info is None or not prep_result.split_info.is_split)
         ):
             warnings.append(
                 "Supervised task completed Stage 4 without saving train/test split via save_train_test."
             )
+
+        if any(s.op == "other" for s in prep_result.prep_steps):
+            warnings.append(
+                "CATALOG_EXTENSION_USED: Stage 4 logged custom preprocessing op='other'."
+            )
+
+        audit = prep_result.prep_audit
+        diff = prep_result.diff_summary
+        all_plan_methods = set(plan.selected_methods) | {s.method for s in plan.steps}
+
+        if audit is not None:
+            if audit.remaining_leakage_columns:
+                warnings.append(
+                    f"LEAKAGE_COLUMN_REMAINING: Potential leakage column(s) {audit.remaining_leakage_columns} still present in prepared_data."
+                )
+            if (
+                audit.remaining_id_columns
+                and "exclude_identifiers" in task_spec.methodological_constraints
+            ):
+                warnings.append(
+                    f"ID_COLUMN_REMAINING: Identifier column(s) {audit.remaining_id_columns} remain despite 'exclude_identifiers'."
+                )
+            if audit.remaining_duplicate_rows > 0 and (
+                "drop_duplicates" in plan.preprocessing_ops
+                or "DeduplicateRows" in all_plan_methods
+            ):
+                warnings.append(
+                    f"DUPLICATES_REMAINING: {audit.remaining_duplicate_rows} duplicate row(s) remain despite Stage 3 deduplication plan."
+                )
+            if audit.train_test_schema_match is False:
+                warnings.append(
+                    "TRAIN_TEST_SCHEMA_MISMATCH: train and test datasets differ in columns or column ordering."
+                )
+            if (
+                audit.train_test_exact_overlap_rows is not None
+                and audit.train_test_exact_overlap_rows > 0
+            ):
+                warnings.append(
+                    f"TRAIN_TEST_OVERLAP: Detected {audit.train_test_exact_overlap_rows} exact duplicate row(s) shared between train and test splits."
+                )
+            if (
+                prep_result.split_info is not None
+                and prep_result.split_info.is_split
+                and "fix_random_seed" in task_spec.methodological_constraints
+                and audit.split_seed_recorded is False
+            ):
+                warnings.append(
+                    "SPLIT_SEED_MISSING: Stage 1 enabled 'fix_random_seed', but split_meta.json has no 'random_state'."
+                )
+
+        executed_ops = {s.op for s in prep_result.prep_steps}
+        for req_op in plan.preprocessing_ops:
+            if req_op == "drop_duplicates":
+                ok_dup = (
+                    "drop_duplicates" in executed_ops
+                    or (diff is not None and diff.rows_delta < 0)
+                    or (audit is not None and audit.remaining_duplicate_rows == 0)
+                )
+                if not ok_dup:
+                    warnings.append(
+                        "STAGE3_PREP_OP_UNEXECUTED: Stage 3 planned 'drop_duplicates' but Stage 4 shows no deduplication."
+                    )
+            elif req_op == "flag_leakage_exclude":
+                ok_leak = "flag_leakage_exclude" in executed_ops or (
+                    audit is not None
+                    and not audit.remaining_leakage_columns
+                    and diff is not None
+                    and len(diff.columns_removed) > 0
+                )
+                if not ok_leak:
+                    warnings.append(
+                        "STAGE3_PREP_OP_UNEXECUTED: Stage 3 planned 'flag_leakage_exclude' but no leakage exclusion was observed."
+                    )
+            elif req_op == "impute":
+                ok_imp = "impute" in executed_ops or (
+                    diff is not None
+                    and diff.prepared_total_missing < diff.raw_total_missing
+                )
+                if not ok_imp:
+                    warnings.append(
+                        "STAGE3_PREP_OP_UNEXECUTED: Stage 3 planned 'impute' but neither prep_steps nor missing-count drop shows imputation."
+                    )
+            elif req_op == "scale_features":
+                if "scale_features" not in executed_ops:
+                    warnings.append(
+                        "STAGE3_PREP_OP_UNEXECUTED: Stage 3 planned 'scale_features' but no 'scale_features' step was logged via rda.runtime."
+                    )
+            elif req_op == "encode_categorical":
+                ok_enc = "encode_categorical" in executed_ops or (
+                    diff is not None and len(diff.columns_added) > 0
+                )
+                if not ok_enc:
+                    warnings.append(
+                        "STAGE3_PREP_OP_UNEXECUTED: Stage 3 planned 'encode_categorical' but no encoded columns or prep step were observed."
+                    )
+
         return PolicyResult(ok=True, warnings=warnings)
 
     def validate_stage5(

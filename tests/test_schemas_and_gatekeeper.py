@@ -23,8 +23,13 @@ from rda.schemas import (
     DataProfile,
     DataProfileInput,
     PlanStep,
+    PrepAudit,
+    PrepDiffSummary,
+    PrepResult,
+    PrepStepRecord,
     RawSchemaSnapshot,
     SemanticColumnNote,
+    SplitInfo,
     StructuredAnomaly,
     TaskSpec,
 )
@@ -572,3 +577,100 @@ def test_stage3_policy_cross_stage_warnings(tmp_path: Path) -> None:
     assert "STAGE2_ANOMALY_UNADDRESSED" in joined
     assert "STAGE1_DELIVERABLE_UNCOVERED" in joined
     assert "SEED_NOT_FIXED" in joined
+
+
+def test_stage4_prep_audit_and_policy_warnings(tmp_path: Path) -> None:
+    _, raw_schema = _init_test_run(tmp_path, "s4_audit_warn")
+    spec = TaskSpec(
+        objective="Stage 4 audit warning checks",
+        task_type="classification",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="identifier")
+            if c.name == "customer_id"
+            else ColumnRoleAssignment(column=c.name, role="excluded_or_suspected_leakage")
+            if c.name == "post_churn_survey_score"
+            else ColumnRoleAssignment(column=c.name, role="primary_outcome")
+            if c.name == "churned"
+            else ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        target_column="churned",
+        id_columns=["customer_id"],
+        required_deliverables=["heldout_test_evaluation"],
+        methodological_constraints=["exclude_identifiers", "fix_random_seed"],
+    )
+    plan = AnalysisPlan(
+        strategy_summary="Plan expecting dedup, leakage removal, scaling, and encoding",
+        steps=[
+            PlanStep(
+                step_id="prep",
+                stage_target="stage4_prep",
+                description="Clean and split",
+                method="StratifiedTrainTestSplit",
+                parameters={"random_state": 42},
+            ),
+            PlanStep(
+                step_id="clf",
+                stage_target="stage5_execution",
+                description="Train logistic regression",
+                method="LogisticRegression",
+                parameters={"random_state": 42},
+                depends_on=["prep"],
+            ),
+        ],
+        preprocessing_ops=[
+            "drop_duplicates",
+            "flag_leakage_exclude",
+            "impute",
+            "scale_features",
+            "encode_categorical",
+        ],
+        selected_methods=["StratifiedTrainTestSplit", "LogisticRegression"],
+        split_strategy="stratified_train_test_cv",
+    )
+    prep_res = PrepResult(
+        plan_version=1,
+        status="success",
+        attempts=[],
+        diff_summary=PrepDiffSummary(
+            raw_rows=800,
+            raw_cols=9,
+            prepared_rows=800,
+            prepared_cols=9,
+            rows_delta=0,
+            columns_added=[],
+            columns_removed=[],
+            output_columns=[c.name for c in raw_schema.columns],
+            raw_total_missing=80,
+            prepared_total_missing=80,
+            output_files={"train.parquet": "abc", "test.parquet": "def"},
+        ),
+        split_info=SplitInfo(is_split=True, train_rows=640, test_rows=160, metadata={}),
+        prep_steps=[
+            PrepStepRecord(
+                op="other",
+                columns=["age"],
+                justification="Custom outlier clipping probe",
+            )
+        ],
+        prep_audit=PrepAudit(
+            remaining_id_columns=["customer_id"],
+            remaining_leakage_columns=["post_churn_survey_score"],
+            remaining_duplicate_rows=12,
+            train_test_schema_match=False,
+            train_test_exact_overlap_rows=3,
+            split_seed_recorded=False,
+        ),
+    )
+
+    p_res = VanillaPolicy().validate_stage4(prep_res, plan, spec)
+    assert p_res.ok is True
+    joined = "\n".join(p_res.warnings)
+    assert "CATALOG_EXTENSION_USED" in joined
+    assert "LEAKAGE_COLUMN_REMAINING" in joined
+    assert "ID_COLUMN_REMAINING" in joined
+    assert "DUPLICATES_REMAINING" in joined
+    assert "TRAIN_TEST_SCHEMA_MISMATCH" in joined
+    assert "TRAIN_TEST_OVERLAP" in joined
+    assert "SPLIT_SEED_MISSING" in joined
+    assert "STAGE3_PREP_OP_UNEXECUTED" in joined

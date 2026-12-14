@@ -1072,3 +1072,196 @@ def test_describe_stage3_catalog_filtering_and_compare_runs_metrics(tmp_path: Pa
     assert s3["split_strategy_agreement"] == 1.0
     assert s3["preprocessing_ops_jaccard"] == 1.0
     assert s3["assumptions_jaccard"] == 1.0
+
+
+def test_stage4_runtime_helpers_e2e_and_compare_runs_metrics(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    spec_file = _write_json(
+        tmp_path / "churn_spec_s4.json",
+        {
+            "objective": "Predict customer churn reliably",
+            "task_type": "classification",
+            "inference_goal": "predictive_modeling",
+            "column_roles": [
+                {"column": "customer_id", "role": "identifier"},
+                {"column": "age", "role": "predictor_or_covariate"},
+                {"column": "tenure_months", "role": "predictor_or_covariate"},
+                {"column": "contract_type", "role": "predictor_or_covariate"},
+                {"column": "monthly_spend", "role": "predictor_or_covariate"},
+                {"column": "support_tickets", "role": "predictor_or_covariate"},
+                {"column": "days_since_last_login", "role": "predictor_or_covariate"},
+                {"column": "post_churn_survey_score", "role": "excluded_or_suspected_leakage"},
+                {"column": "churned", "role": "primary_outcome"},
+            ],
+            "required_deliverables": ["data_quality_audit", "heldout_test_evaluation"],
+            "methodological_constraints": ["exclude_identifiers", "prevent_target_leakage", "fix_random_seed"],
+        },
+    )
+    prof_file = _write_json(
+        tmp_path / "churn_prof_s4.json",
+        {
+            "profiling_mode": "standardized_tool",
+            "semantic_annotations": [
+                {"column": "customer_id", "semantic_role": "id"},
+                {"column": "age", "semantic_role": "continuous_feature"},
+                {"column": "tenure_months", "semantic_role": "continuous_feature"},
+                {"column": "contract_type", "semantic_role": "categorical_feature"},
+                {"column": "monthly_spend", "semantic_role": "continuous_feature"},
+                {"column": "support_tickets", "semantic_role": "continuous_feature"},
+                {"column": "days_since_last_login", "semantic_role": "continuous_feature"},
+                {"column": "post_churn_survey_score", "semantic_role": "potential_leakage"},
+                {"column": "churned", "semantic_role": "target"},
+            ],
+            "structured_anomalies": [
+                {
+                    "column": None,
+                    "anomaly_type": "duplicate_rows",
+                    "severity": "warning",
+                    "recommended_action": "drop_duplicates",
+                },
+                {
+                    "column": "post_churn_survey_score",
+                    "anomaly_type": "suspected_leakage",
+                    "severity": "high",
+                    "recommended_action": "flag_leakage_exclude",
+                },
+            ],
+            "readiness_status": "ready_with_cleaning",
+            "readiness_summary": "Ready after dedup, drop ID/leakage, normalize strings, split, and train-only impute/encode.",
+        },
+    )
+    plan_file = _write_json(
+        tmp_path / "churn_plan_s4.json",
+        {
+            "strategy_summary": "Run deterministic Stage 4 helpers and LogisticRegression.",
+            "steps": [
+                {
+                    "step_id": "prep",
+                    "stage_target": "stage4_prep",
+                    "description": "Deduplicate, drop ID/leakage, normalize, split, impute & encode on train",
+                    "method": "StratifiedTrainTestSplit",
+                    "parameters": {"test_size": 0.2, "random_state": 42},
+                },
+                {
+                    "step_id": "clf",
+                    "stage_target": "stage5_execution",
+                    "description": "Fit LogisticRegression",
+                    "method": "LogisticRegression",
+                    "parameters": {"random_state": 42},
+                    "depends_on": ["prep"],
+                },
+            ],
+            "preprocessing_ops": [
+                "drop_duplicates",
+                "flag_leakage_exclude",
+                "impute",
+                "encode_categorical",
+            ],
+            "selected_methods": ["StratifiedTrainTestSplit", "LogisticRegression"],
+            "evaluation_metrics": ["roc_auc", "f1_score"],
+            "split_strategy": "stratified_train_test_cv",
+        },
+    )
+    prep_script = tmp_path / "deterministic_prep.py"
+    prep_script.write_text(
+        "\n".join(
+            [
+                "from rda.runtime import (",
+                "    deduplicate_rows,",
+                "    drop_columns,",
+                "    fit_encode_onehot_train_test,",
+                "    fit_impute_train_test,",
+                "    load_raw_dataframe,",
+                "    normalize_string_columns,",
+                "    save_train_test,",
+                "    stratified_train_test_split,",
+                ")",
+                "df = load_raw_dataframe()",
+                "df = deduplicate_rows(df)",
+                "df = drop_columns(df, ['customer_id'], op='drop_column')",
+                "df = drop_columns(df, ['post_churn_survey_score'], op='flag_leakage_exclude')",
+                "df = normalize_string_columns(df, ['contract_type'], case='lower')",
+                "train_df, test_df, meta = stratified_train_test_split(df, 'churned', test_size=0.2, random_state=42)",
+                "num_cols = ['age', 'tenure_months', 'monthly_spend', 'support_tickets', 'days_since_last_login']",
+                "train_df, test_df = fit_impute_train_test(train_df, test_df, num_cols=num_cols, cat_cols=['contract_type'])",
+                "train_df, test_df = fit_encode_onehot_train_test(train_df, test_df, cat_cols=['contract_type'])",
+                "save_train_test(train_df, test_df, split_meta=meta)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    for rid in ("s4_det_1", "s4_det_2"):
+        assert (
+            runner.invoke(
+                app,
+                [
+                    "init-run",
+                    "--dataset",
+                    str(CHURN_CSV),
+                    "--query",
+                    "Test Stage 4 deterministic helpers",
+                    "--run-id",
+                    rid,
+                    "--mode",
+                    "autonomous",
+                    "--runs-dir",
+                    str(runs_dir),
+                ],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-task-spec", "--run", rid, "--input", str(spec_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["profile-data", "--run", rid, "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-profile", "--run", rid, "--input", str(prof_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                app,
+                ["submit-plan", "--run", rid, "--input", str(plan_file), "--runs-dir", str(runs_dir)],
+            ).exit_code
+            == 0
+        )
+        res4 = runner.invoke(
+            app,
+            ["exec-prep", "--run", rid, "--script", str(prep_script), "--runs-dir", str(runs_dir), "--json-out"],
+        )
+        assert res4.exit_code == 0, res4.output
+        out4 = json.loads(res4.output)
+        assert out4["warnings"] == []
+        audit = out4["prep_result"]["prep_audit"]
+        assert audit["remaining_id_columns"] == []
+        assert audit["remaining_leakage_columns"] == []
+        assert audit["remaining_duplicate_rows"] == 0
+        assert audit["train_test_schema_match"] is True
+        assert audit["train_test_exact_overlap_rows"] == 0
+        assert audit["split_seed_recorded"] is True
+        assert len(out4["prep_result"]["prep_steps"]) == 7
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "s4_det_1", "s4_det_2", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    s4 = json.loads(res_cmp.output)["stage4_prep"]
+    assert s4["shape_agreement"] == 1.0
+    assert s4["output_hash_agreement"] == 1.0
+    assert s4["output_columns_jaccard"] == 1.0
+    assert s4["executed_prep_ops_jaccard"] == 1.0
