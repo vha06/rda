@@ -8,7 +8,7 @@ Tài liệu này tóm tắt cấu trúc thư mục hiện tại của dự án *
 
 ```text
 reliable-agentic-systems/
-├── .gitignore                                  # Loại trừ tệp tạm Python và thư mục runs/ khi đẩy git
+├── .gitignore                                  # Loại trừ tệp tạm Python, thư mục runs/ và dữ liệu tải thêm trong datasets/
 ├── pyproject.toml                              # Cấu hình gói Python `reliable-data-agent` và lệnh CLI `rda`
 ├── README.md                                   # Giới thiệu bài nghiên cứu (tiếng Anh)
 ├── README.vi.md                                # Giới thiệu bài nghiên cứu (tiếng Việt)
@@ -22,7 +22,9 @@ reliable-agentic-systems/
 │
 ├── docs/
 │   ├── PROJECT_STRUCTURE.md                    # Tài liệu cấu trúc thư mục & ghi chú chức năng từng thành phần (tệp này)
-│   └── WORKFLOW_6_STAGES.md                    # Đặc tả lý thuyết và hợp đồng kỹ thuật của luồng 6 giai đoạn (+ Stage 0)
+│   ├── WORKFLOW_6_STAGES.md                    # Đặc tả lý thuyết và hợp đồng kỹ thuật của luồng 6 giai đoạn (+ Stage 0)
+│   └── report/
+│       └── credit_risk_vanila_vs_ha_experiment.md  # Báo cáo thực nghiệm đối chứng tính nhất quán (vanila vs Hà trên Credit Risk Dataset)
 │
 ├── datasets/
 │   ├── generate_pilot_datasets.py              # Script tất định (seed=42) sinh 3 tập dữ liệu bảng thử nghiệm pilot

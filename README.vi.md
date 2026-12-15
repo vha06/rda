@@ -521,7 +521,7 @@ pytest -v
 | :--- | :--- | :--- |
 | **0** | `rda init-run` | Khởi tạo `runs/<run_id>/`, chọn `--mode interactive\|autonomous`, băm SHA-256 và xuất `00_raw_schema.json` |
 | **—** | `rda status` | Xem `manifest.json`, các giai đoạn đã xong, phiên bản plan/duyệt và số lần retry/replan |
-| **1** | `rda describe-stage` | In danh mục lựa chọn bán mở có phiên bản và tiêu chí chọn (`--stage 1`) |
+| **1** | `rda describe-stage` | In danh mục lựa chọn bán mở có phiên bản và tiêu chí chọn (`--stage 1\|2\|3\|6`; hỗ trợ `--run` / `--task-type` ở Stage 3) |
 | **1** | `rda submit-task-spec` | Kiểm định và lưu `01_task_spec.json` (xác minh phân hoạch cột và quy tắc danh mục) |
 | **2** | `rda profile-data` | Tính `02_deterministic_profile.json` cùng các cảnh báo chất lượng dữ liệu tự động |
 | **2** | `rda exec-inspect` | Chạy script khảo sát tự do trong sandbox (phục vụ chế độ đối chứng baseline) |
@@ -529,9 +529,9 @@ pytest -v
 | **3** | `rda submit-plan` | Kiểm tra DAG hợp lệ và lưu kế hoạch ban đầu `03_plan_v1.json` |
 | **3** | `rda approve-plan` | Ghi nhận sự xác nhận của người dùng cho kế hoạch hiện hành trước GĐ4 ở chế độ `interactive` |
 | **3** | `rda replan` | Ghi nhận `ReplanTrigger`, tăng phiên bản plan và vô hiệu hóa trạng thái GĐ4–6 |
-| **4** | `rda exec-prep` | Chạy script tiền xử lý trong sandbox, tự động tính `PrepDiffSummary` & `SplitInfo` |
-| **5** | `rda exec-analysis` | Chạy script phân tích/khai phá trong sandbox, thu `metrics_ledger.json` & artifacts |
-| **6** | `rda submit-report` | Đối chiếu `evidence_keys` với GĐ5 và xuất báo cáo `06_final_report.md` |
+| **4** | `rda exec-prep` | Chạy script tiền xử lý trong sandbox, tự động tính `PrepDiffSummary`, `SplitInfo` & `PrepAudit` |
+| **5** | `rda exec-analysis` | Chạy script phân tích/khai phá trong sandbox, xác minh mã băm Stage 4, thu `metrics_ledger.json`, `assumption_checks`, `ExecutionAudit` & artifacts |
+| **6** | `rda submit-report` | Đối chiếu `evidence_keys` và kiểm toán trung thực giá trị số `cited_values` với Stage 5, kiểm tra kết luận nhân quả và xuất `06_final_report.md` |
 | **Eval** | `rda compare-runs` | So sánh 2+ lượt chạy độc lập qua từng giai đoạn (Jaccard, hash, phương sai/CV số liệu) |
 
 ---
@@ -539,9 +539,20 @@ pytest -v
 ## Sử dụng cùng AI Agent
 
 1. Nạp hoặc tham chiếu Agent Skill tại [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (hoặc gõ lệnh `/rda` trong khung chat) — kèm tài liệu tham chiếu schema & quy ước đặt tên tại [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — để Agent làm việc đúng quy trình 6 giai đoạn và hợp đồng CLI `rda`.
-2. Trong các script GĐ4 & GĐ5, sử dụng các helper từ [`src/rda/runtime.py`](src/rda/runtime.py):
-   - `load_raw_dataframe()`, `save_prepared_dataframe()`, `save_train_test()`
-   - `load_prepared_data()`, `record_metric()`, `record_table()`, `load_run_context()`
+2. Trong các script GĐ4 & GĐ5, sử dụng các helper tất định từ [`src/rda/runtime.py`](src/rda/runtime.py):
+   - **Stage 4 (Tiền xử lý):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
+   - **Stage 5 (Phân tích & Khai phá):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+
+---
+
+## Thực nghiệm Đối chứng & Nhánh lưu trữ Baseline
+
+- Phiên bản nền Phase 1 được lưu trữ nguyên bản tại nhánh `vanila` (`be6caa9`) để phục vụ các thí nghiệm đối chứng (ablation studies).
+- Trong thực nghiệm chạy mù có đối chứng (`3 × vanila` vs. `3 × nâng cấp Stage 1–6`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`, xem chi tiết tại [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+  - **Stage 3 (`Selected methods Jaccard`):** tăng từ `0.5946 → 0.7659` (`+28.8%`), đồng thuận `1.0` ở `split_strategy` và `assumptions`.
+  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** đều tăng gấp đôi (`0.3333 → 0.6667`), đạt `0` giá trị thiếu còn sót ở `3/3` lần và trùng khớp SHA-256 bit-for-bit cho `train.parquet` / `test.parquet` ở `2/3` lần (`split_meta.json` `3/3`).
+  - **Stage 5 (Ổn định số liệu & chống phình metric):** số khóa metric thu gọn từ `155–178` xuống `37–47`, biên độ dao động test ROC-AUC của `LogisticRegression` thu hẹp `20×` (`0.0080 → 0.0004`), và `max_vif` khớp tuyệt đối `3.7969` trên `3/3` lần.
+  - **Stage 6 (Trung thực bằng chứng):** kiểm toán đạt `100%` độ trung thực số liệu trích dẫn (`107/107` giá trị kiểm tra, `0` sai lệch).
 
 ---
 
@@ -561,14 +572,16 @@ pytest -v
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Đặc tả chuẩn luồng 6 giai đoạn, hợp đồng hiện vật, phân biệt *local retry* vs. *bounded replan* và điểm mở rộng `PolicyHooks`
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Cây thư mục chi tiết kèm ghi chú chức năng từng thư mục và tập tin
+- [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md) — Báo cáo thực nghiệm đối chứng tính nhất quán (`vanila` vs. nâng cấp Stage 1–6 trên Credit Risk Dataset)
 - [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Hướng dẫn vận hành chuẩn (lệnh `/rda`) và [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) tài liệu tra cứu schema
-- `src/rda/` — Mã nguồn chính (`cli.py`, `runtime.py`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
+- `src/rda/` — Mã nguồn chính (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Bộ kiểm thử tự động (`pytest`)
 
 ---
 
 ## Tiến độ phát triển
 
-- [x] **Phase 1 (Hoàn thành):** Bộ gói Python & CLI `rda` 6 giai đoạn (+ GĐ0), `StageGatekeeper` (kèm cổng chốt kế hoạch ở chế độ tương tác), `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, Agent Skill `/rda`, 3 tập dữ liệu pilot và bộ test `pytest` (`10/10` passed).
-- [ ] **Phase 2 (Tiếp theo):** Chạy thử nghiệm thực tế nhiều lượt với `compare-runs` để đo dao động nền và xây dựng `ConsistencyPolicy` cho chiều *Tính nhất quán*.
+- [x] **Phase 1 (Hoàn thành — lưu trữ trên nhánh `vanila` @ `be6caa9`):** Bộ gói Python & CLI `rda` 6 giai đoạn (+ GĐ0), `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, 3 tập dữ liệu pilot và bộ test nền.
+- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 3, 6), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime`, `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs`, bộ test `pytest` (`29/29` passed) và báo cáo thực nghiệm đối chứng thực tế (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [ ] **Phase 2B (Đang thực hiện):** Chuẩn hóa quy ước đặt tên khóa metric Stage 5, mở rộng danh mục Stage 3 (ví dụ `HistGradientBoosting`) và hoàn thiện `ConsistencyPolicy`.
 - [ ] **Phase 3 (Dự kiến):** Mở rộng chính sách cho *Độ bền bỉ (Robustness)*, *Khả năng dự đoán (Predictability)* và *Tính an toàn (Safety)*.

@@ -521,7 +521,7 @@ pytest -v
 | :--- | :--- | :--- |
 | **0** | `rda init-run` | Create isolated `runs/<run_id>/`, set `--mode interactive\|autonomous`, hash raw data, extract `00_raw_schema.json` |
 | **—** | `rda status` | Inspect `manifest.json`, completed stages, plan/approval version, and retry/replan counts |
-| **1** | `rda describe-stage` | Print versioned semi-open catalog options and selection rules (`--stage 1`) |
+| **1** | `rda describe-stage` | Print versioned semi-open catalog options and selection rules (`--stage 1\|2\|3\|6`; supports `--run` / `--task-type` for Stage 3) |
 | **1** | `rda submit-task-spec` | Validate and save `01_task_spec.json` (checks column partition and catalog rules) |
 | **2** | `rda profile-data` | Compute deterministic `02_deterministic_profile.json` with automated readiness warnings |
 | **2** | `rda exec-inspect` | Run ad-hoc Stage 2 inspection script in sandbox (for baseline comparison runs) |
@@ -529,9 +529,9 @@ pytest -v
 | **3** | `rda submit-plan` | Validate DAG and save initial `03_plan_v1.json` |
 | **3** | `rda approve-plan` | Record explicit user approval for the active plan before Stage 4 in `interactive` mode |
 | **3** | `rda replan` | Record `ReplanTrigger`, advance plan version, and invalidate downstream stages |
-| **4** | `rda exec-prep` | Run Stage 4 preparation script in sandbox, compute `PrepDiffSummary` & `SplitInfo` |
-| **5** | `rda exec-analysis` | Run Stage 5 analysis/mining script in sandbox, collect `metrics_ledger.json` & artifacts |
-| **6** | `rda submit-report` | Audit `evidence_keys` against Stage 5 ledger and render `06_final_report.md` |
+| **4** | `rda exec-prep` | Run Stage 4 preparation script in sandbox, compute `PrepDiffSummary`, `SplitInfo` & `PrepAudit` |
+| **5** | `rda exec-analysis` | Run Stage 5 analysis/mining script in sandbox, verify Stage 4 hashes, collect `metrics_ledger.json`, `assumption_checks`, `ExecutionAudit` & artifacts |
+| **6** | `rda submit-report` | Audit `evidence_keys` and numerical `cited_values` fidelity against Stage 5 ledger, check causal overclaims, and render `06_final_report.md` |
 | **Eval** | `rda compare-runs` | Compare 2+ independent runs stage-by-stage (Jaccard, hash match, metric variance/CV) |
 
 ---
@@ -540,8 +540,19 @@ pytest -v
 
 1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) — along with its schema & naming reference at [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — so the Agent follows the 6-stage protocol and CLI contracts.
 2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
-   - `load_raw_dataframe()`, `save_prepared_dataframe()`, `save_train_test()`
-   - `load_prepared_data()`, `record_metric()`, `record_table()`, `load_run_context()`
+   - **Stage 4 (Prep):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
+   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+
+---
+
+## Empirical Comparison & Baseline Archive
+
+- The original Phase 1 baseline is archived on branch `vanila` (`be6caa9`) for controlled ablation studies.
+- In a controlled `3 × vanila` vs. `3 × upgraded Stage 1–6` blind experiment on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`, see [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+  - **Stage 3 (`Selected methods Jaccard`):** `0.5946 → 0.7659` (`+28.8%`), with `1.0` agreement on `split_strategy` and `assumptions`.
+  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** both doubled (`0.3333 → 0.6667`), reaching `0` remaining missing values in `3/3` runs and bit-for-bit identical `train.parquet` / `test.parquet` on `2/3` runs (`split_meta.json` `3/3`).
+  - **Stage 5 (Stability & metric bloat control):** metric keys compacted from `155–178` to `37–47`, `LogisticRegression` test ROC-AUC spread tightened `20×` (`0.0080 → 0.0004`), and `max_vif` matched `3.7969` across `3/3` runs.
+  - **Stage 6 (Evidence fidelity):** achieved `100%` numerical citation fidelity (`107/107` checked values, `0` mismatches).
 
 ---
 
@@ -561,14 +572,16 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Formal 6-stage specification, artifact contracts, retry vs. bounded replan semantics, and `PolicyHook` extension points
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Detailed directory tree and file-by-file reference
+- [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md) — Empirical consistency ablation report (`vanila` vs. upgraded Stage 1–6 on Credit Risk Dataset)
 - [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) and [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) schema cheat sheet
-- `src/rda/` — Core package (`cli.py`, `runtime.py`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
+- `src/rda/` — Core package (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Automated unit and end-to-end integration tests
 
 ---
 
 ## Development Status
 
-- [x] **Phase 1 (Complete):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper` (with interactive plan approval gate), `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, `/rda` Agent Skill, 3 pilot datasets, and `pytest` suite (`10/10` passing).
-- [ ] **Phase 2 (Next):** Run multi-trial baseline variance benchmarks (`compare-runs`) and design `ConsistencyPolicy` to ground the Consistency dimension.
+- [x] **Phase 1 (Complete — archived on branch `vanila` @ `be6caa9`):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, pilot datasets, and baseline test suite.
+- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 3, 6), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers, `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs`, `29/29` passing `pytest` suite, and real-world ablation report (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [ ] **Phase 2B (In Progress):** Refine Stage 5 canonical metric key conventions, expand Stage 3 catalog (e.g., `HistGradientBoosting`), and formalize `ConsistencyPolicy`.
 - [ ] **Phase 3 (Planned):** Extend policy framework to Robustness, Predictability, and Safety dimensions.
