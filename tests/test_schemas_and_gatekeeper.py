@@ -406,7 +406,7 @@ def test_stage2_catalog_validation_escape_hatch_role_shift_and_blocked_gate(
 
 
 def test_stage3_catalog_escape_hatch_and_cross_stage_dag_gate() -> None:
-    assert STAGE3_CATALOG_VERSION == "1.0"
+    assert STAGE3_CATALOG_VERSION == "1.1"
 
     with pytest.raises(ValidationError, match="custom_method_name"):
         PlanStep(
@@ -586,6 +586,55 @@ def test_stage3_policy_cross_stage_warnings(tmp_path: Path) -> None:
     assert "STAGE2_ANOMALY_UNADDRESSED" in joined
     assert "STAGE1_DELIVERABLE_UNCOVERED" in joined
     assert "SEED_NOT_FIXED" in joined
+
+    hgb_cls_unseeded = AnalysisPlan(
+        strategy_summary="HGB classifier missing seed",
+        steps=[
+            PlanStep(
+                step_id="model_hgbc",
+                stage_target="stage5_execution",
+                description="Run HGBC without seed",
+                method="HistGradientBoostingClassifier",
+                parameters={},
+            ),
+        ],
+        selected_methods=["HistGradientBoostingClassifier"],
+        split_strategy="stratified_train_test_cv",
+    )
+    hgbc_res = VanillaPolicy().validate_stage3(hgb_cls_unseeded, profile, spec)
+    assert any("SEED_NOT_FIXED" in w and "model_hgbc" in w for w in hgbc_res.warnings)
+
+    hgb_reg_unseeded = AnalysisPlan(
+        strategy_summary="HGB regressor missing seed",
+        steps=[
+            PlanStep(
+                step_id="model_hgbr",
+                stage_target="stage5_execution",
+                description="Run HGBR without seed",
+                method="HistGradientBoostingRegressor",
+                parameters={},
+            ),
+        ],
+        selected_methods=["HistGradientBoostingRegressor"],
+        split_strategy="random_train_test_cv",
+    )
+    reg_spec = TaskSpec(
+        objective="Regression seed check",
+        task_type="regression",
+        column_roles=[
+            ColumnRoleAssignment(column=c.name, role="identifier")
+            if c.name == "customer_id"
+            else ColumnRoleAssignment(column=c.name, role="primary_outcome")
+            if c.name == "monthly_spend"
+            else ColumnRoleAssignment(column=c.name, role="predictor_or_covariate")
+            for c in raw_schema.columns
+        ],
+        target_column="monthly_spend",
+        required_deliverables=["heldout_test_evaluation"],
+        methodological_constraints=["fix_random_seed"],
+    )
+    hgbr_res = VanillaPolicy().validate_stage3(hgb_reg_unseeded, profile, reg_spec)
+    assert any("SEED_NOT_FIXED" in w and "model_hgbr" in w for w in hgbr_res.warnings)
 
 
 def test_stage4_prep_audit_and_policy_warnings(tmp_path: Path) -> None:

@@ -469,6 +469,119 @@ def _slugify(text: Any) -> str:
     return slug or "val"
 
 
+MODEL_NAME_ALIASES: dict[str, str] = {
+    "lr": "logistic_regression",
+    "logreg": "logistic_regression",
+    "log_reg": "logistic_regression",
+    "logistic": "logistic_regression",
+    "logisticregression": "logistic_regression",
+    "logistic_regression": "logistic_regression",
+    "logistic_reg": "logistic_regression",
+    "logit": "logistic_regression",
+    "rf": "random_forest",
+    "rfc": "random_forest",
+    "rfr": "random_forest",
+    "randomforest": "random_forest",
+    "random_forest": "random_forest",
+    "randomforestclassifier": "random_forest",
+    "random_forest_classifier": "random_forest",
+    "randomforestregressor": "random_forest",
+    "random_forest_regressor": "random_forest",
+    "gb": "gradient_boosting",
+    "gbc": "gradient_boosting",
+    "gbr": "gradient_boosting",
+    "gbm": "gradient_boosting",
+    "gbdt": "gradient_boosting",
+    "gradientboosting": "gradient_boosting",
+    "gradient_boosting": "gradient_boosting",
+    "gradientboostingclassifier": "gradient_boosting",
+    "gradient_boosting_classifier": "gradient_boosting",
+    "gradientboostingregressor": "gradient_boosting",
+    "gradient_boosting_regressor": "gradient_boosting",
+    "hgb": "hist_gradient_boosting",
+    "hgbc": "hist_gradient_boosting",
+    "hgbr": "hist_gradient_boosting",
+    "histgb": "hist_gradient_boosting",
+    "hist_gb": "hist_gradient_boosting",
+    "histgbm": "hist_gradient_boosting",
+    "hist_gbm": "hist_gradient_boosting",
+    "histgradientboosting": "hist_gradient_boosting",
+    "hist_gradient_boosting": "hist_gradient_boosting",
+    "histgradientboostingclassifier": "hist_gradient_boosting",
+    "hist_gradient_boosting_classifier": "hist_gradient_boosting",
+    "histgradientboostingregressor": "hist_gradient_boosting",
+    "hist_gradient_boosting_regressor": "hist_gradient_boosting",
+    "ridge": "ridge",
+    "ridgeregression": "ridge",
+    "ridge_regression": "ridge",
+    "ridge_reg": "ridge",
+    "l2_regression": "ridge",
+    "ols": "linear_regression",
+    "linreg": "linear_regression",
+    "linearregression": "linear_regression",
+    "linear_regression": "linear_regression",
+    "dt": "decision_tree",
+    "dtc": "decision_tree",
+    "dtr": "decision_tree",
+    "decisiontree": "decision_tree",
+    "decision_tree": "decision_tree",
+    "decisiontreeclassifier": "decision_tree",
+    "decision_tree_classifier": "decision_tree",
+    "decisiontreeregressor": "decision_tree",
+    "decision_tree_regressor": "decision_tree",
+    "et": "extra_trees",
+    "extratrees": "extra_trees",
+    "extra_trees": "extra_trees",
+    "extratreesclassifier": "extra_trees",
+    "extra_trees_classifier": "extra_trees",
+    "extratreesregressor": "extra_trees",
+    "extra_trees_regressor": "extra_trees",
+    "xgb": "xgboost",
+    "xgboost": "xgboost",
+    "xgbclassifier": "xgboost",
+    "xgbregressor": "xgboost",
+    "lgb": "lightgbm",
+    "lgbm": "lightgbm",
+    "lightgbm": "lightgbm",
+    "lgbmclassifier": "lightgbm",
+    "lgbmregressor": "lightgbm",
+    "catboost": "catboost",
+    "catboostclassifier": "catboost",
+    "catboostregressor": "catboost",
+}
+
+_PREFIX_SHORT_ALIASES: set[str] = {
+    "lr",
+    "logreg",
+    "rf",
+    "rfc",
+    "rfr",
+    "gb",
+    "gbc",
+    "gbr",
+    "gbm",
+    "hgb",
+    "hgbc",
+    "hgbr",
+    "xgb",
+    "lgb",
+    "lgbm",
+}
+
+
+def canonicalize_model_name(model_name: str) -> str:
+    """Normalize common model aliases/CamelCase names to canonical snake_case prefixes."""
+    camel_split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(model_name).strip())
+    slug = _slugify(camel_split)
+    if slug in MODEL_NAME_ALIASES:
+        return MODEL_NAME_ALIASES[slug]
+    if "_" in slug:
+        head, tail = slug.split("_", 1)
+        if head in _PREFIX_SHORT_ALIASES:
+            return f"{MODEL_NAME_ALIASES[head]}_{tail}"
+    return slug
+
+
 def record_assumption_check(
     assumption_type: str,
     status: Literal["passed", "failed", "inconclusive"],
@@ -785,7 +898,7 @@ def evaluate_binary_classifier(
         test_prob = fitted.decision_function(X_test)
     test_pred = fitted.predict(X_test)
 
-    m_slug = _slugify(model_name)
+    m_slug = canonicalize_model_name(model_name)
     metrics = {
         f"{m_slug}_cv_roc_auc_mean": round(float(np.mean(cv_scores)), 6),
         f"{m_slug}_test_roc_auc": round(float(roc_auc_score(y_te, test_prob)), 6),
@@ -832,7 +945,7 @@ def evaluate_regressor(
     test_pred = fitted.predict(X_test)
     test_rmse = float(math.sqrt(mean_squared_error(y_te, test_pred)))
 
-    m_slug = _slugify(model_name)
+    m_slug = canonicalize_model_name(model_name)
     metrics = {
         f"{m_slug}_cv_rmse_mean": round(float(np.mean(cv_rmses)), 6),
         f"{m_slug}_test_rmse": round(test_rmse, 6),
@@ -924,3 +1037,151 @@ def evaluate_kmeans_clustering(
     for k_name, val in metrics.items():
         _maybe_record_metric(k_name, val, step_id=step_id)
     return metrics
+
+
+def run_vif_check(
+    df: pd.DataFrame,
+    columns: list[str] | None = None,
+    threshold: float = 10.0,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Compute Variance Inflation Factor (VIF) on numeric features and log multicollinearity check."""
+    from sklearn.linear_model import LinearRegression
+
+    if columns is not None:
+        candidate_cols = [c for c in columns if c in df.columns]
+    else:
+        candidate_cols = [
+            c
+            for c in df.columns
+            if pd.api.types.is_numeric_dtype(df[c])
+            and not pd.api.types.is_bool_dtype(df[c])
+        ]
+
+    valid_cols = [c for c in candidate_cols if df[c].dropna().nunique() > 1]
+    sub = df[valid_cols].dropna().astype(float) if valid_cols else pd.DataFrame()
+    valid_cols = [c for c in valid_cols if len(sub) > 1 and float(sub[c].std()) > 0.0]
+    if not valid_cols:
+        raise ValueError("No valid non-constant numeric columns for VIF check.")
+
+    rows: list[dict[str, Any]] = []
+    if len(valid_cols) == 1:
+        col = valid_cols[0]
+        rows.append(
+            {
+                "feature": col,
+                "vif": 1.0,
+                "r_squared": 0.0,
+                "exceeds_threshold": 1.0 > threshold,
+            }
+        )
+    else:
+        for col in valid_cols:
+            others = [c for c in valid_cols if c != col]
+            reg = LinearRegression()
+            reg.fit(sub[others], sub[col])
+            r2 = float(reg.score(sub[others], sub[col]))
+            denom = 1.0 - r2
+            vif = (1.0 / denom) if denom > 1e-12 else float("inf")
+            rows.append(
+                {
+                    "feature": col,
+                    "vif": vif,
+                    "r_squared": round(r2, 6),
+                    "exceeds_threshold": bool(math.isinf(vif) or vif > threshold),
+                }
+            )
+
+    rows.sort(key=lambda r: (-r["vif"], r["feature"]))
+    table_rows = [
+        {
+            "feature": r["feature"],
+            "vif": round(r["vif"], 6) if not math.isinf(r["vif"]) else float("inf"),
+            "r_squared": r["r_squared"],
+            "exceeds_threshold": r["exceeds_threshold"],
+        }
+        for r in rows
+    ]
+    _maybe_record_table("vif_diagnostics", pd.DataFrame(table_rows))
+
+    has_inf = any(math.isinf(r["vif"]) for r in rows)
+    finite_vifs = [r["vif"] for r in rows if not math.isinf(r["vif"])]
+    max_vif_metric: float | None = (
+        None if (has_inf or not finite_vifs) else round(float(max(finite_vifs)), 6)
+    )
+    passed = (not has_inf) and (max_vif_metric is not None and max_vif_metric <= threshold)
+
+    if max_vif_metric is not None:
+        _maybe_record_metric("max_vif", max_vif_metric, unit="vif", step_id=step_id)
+
+    _maybe_record_assumption_check(
+        assumption_type="multicollinearity",
+        status="passed" if passed else "failed",
+        method="VIFCheck",
+        statistic=max_vif_metric,
+        fallback_triggered=None
+        if passed
+        else "Inspect collinear features, use regularized/tree models, or run drop-feature/PCA sensitivity",
+        step_id=step_id,
+    )
+
+    return to_json_safe(
+        {
+            "max_vif": max_vif_metric,
+            "vif_by_feature": {
+                r["feature"]: (round(r["vif"], 6) if not math.isinf(r["vif"]) else None)
+                for r in rows
+            },
+            "exceeds_threshold": [r["feature"] for r in rows if r["exceeds_threshold"]],
+        }
+    )
+
+
+def run_permutation_importance(
+    model: Any,
+    X: pd.DataFrame,
+    y: Any,
+    scoring: str = "roc_auc",
+    n_repeats: int = 10,
+    top_k: int = 3,
+    random_state: int = 42,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Compute deterministic permutation importance, save full table, and record top-k metrics."""
+    from sklearn.inspection import permutation_importance
+
+    res = permutation_importance(
+        model,
+        X,
+        y,
+        scoring=scoring,
+        n_repeats=n_repeats,
+        random_state=random_state,
+    )
+    features = (
+        [str(c) for c in X.columns]
+        if hasattr(X, "columns")
+        else [f"feature_{i}" for i in range(X.shape[1])]
+    )
+    rows = [
+        {
+            "feature": feat,
+            "importance_mean": round(float(mean_v), 6),
+            "importance_std": round(float(std_v), 6),
+        }
+        for feat, mean_v, std_v in zip(features, res.importances_mean, res.importances_std)
+    ]
+    rows.sort(key=lambda r: (-r["importance_mean"], r["feature"]))
+    _maybe_record_table("permutation_importance", pd.DataFrame(rows))
+
+    out: dict[str, Any] = {}
+    for rank, row in enumerate(rows[: max(0, int(top_k))], start=1):
+        name_key = f"top{rank}_feature_name"
+        imp_key = f"top{rank}_perm_importance"
+        out[name_key] = row["feature"]
+        out[imp_key] = row["importance_mean"]
+        _maybe_record_metric(name_key, row["feature"], step_id=step_id)
+        _maybe_record_metric(
+            imp_key, row["importance_mean"], unit=scoring, step_id=step_id
+        )
+    return out

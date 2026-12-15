@@ -8,7 +8,7 @@ from pydantic import Field
 
 from rda.catalogs.stage1_catalog import CatalogOption
 
-STAGE3_CATALOG_VERSION = "1.0"
+STAGE3_CATALOG_VERSION = "1.1"
 
 MethodId = Literal[
     # Prep & Split (10)
@@ -40,12 +40,14 @@ MethodId = Literal[
     "OutlierExclusionSensitivity",
     "LogTransformSensitivity",
     "HolmBonferroni",
-    # Supervised Modeling (6)
+    # Supervised Modeling (8)
     "LogisticRegression",
     "RandomForestClassifier",
     "GradientBoostingClassifier",
+    "HistGradientBoostingClassifier",
     "RidgeRegression",
     "RandomForestRegressor",
+    "HistGradientBoostingRegressor",
     "PermutationImportance",
     # Clustering & EDA (5)
     "DescriptiveSummaryStats",
@@ -118,8 +120,8 @@ STAGE3_DECISION_PLAYBOOK: list[str] = [
     "Always address blocking or high-severity Stage 2 structured_anomalies in Stage 4 prep steps (DeduplicateRows, DropIdAndLeakage, NormalizeCategories, SimpleImputer, StandardScaler/RobustScaler) before fitting models or tests.",
     "Maintain the Stage 4 vs Stage 5 boundary: perform canonical cleaning and train/test splitting in Stage 4, and keep experimental sensitivity transforms (WinsorizedMeanSensitivity, OutlierExclusionSensitivity, LogTransformSensitivity) in Stage 5.",
     "For hypothesis_testing with treatment_or_group: pair ChiSquareSRM + CovariateBalanceCheck first; use TwoProportionZTest/FisherExactTest for binary outcomes and ShapiroWilk + LeveneTest -> WelchTTest + MannWhitneyU + BootstrapCI for skewed or zero-inflated continuous outcomes.",
-    "For classification: use stratified_train_test_cv (StratifiedTrainTestSplit) before fitting encoders/imputers/scalers; include pr_auc alongside roc_auc and f1_score when Stage 2 reports target_imbalance.",
-    "For regression: use random_train_test_cv or time_based_split; check VIFCheck when Stage 2 reports high_multicollinearity and evaluate with rmse, mae, and r2.",
+    "For classification: use stratified_train_test_cv (StratifiedTrainTestSplit) before fitting encoders/imputers/scalers; include pr_auc alongside roc_auc and f1_score when Stage 2 reports target_imbalance. For boosted trees, default to GradientBoostingClassifier when n_rows < 10,000 and HistGradientBoostingClassifier when n_rows >= 10,000 (matching scikit-learn's official threshold), while keeping canonical train-only SimpleImputer (0 missing) in Stage 4 so all compared models share one reproducible split.",
+    "For regression: use random_train_test_cv or time_based_split; check VIFCheck when Stage 2 reports high_multicollinearity, pair RidgeRegression / RandomForestRegressor / HistGradientBoostingRegressor, and evaluate with rmse, mae, and r2.",
     "For clustering: apply StandardScaler or RobustScaler in Stage 4 whenever scale_disparity exists; select k via SilhouetteAnalysis and validate stability with full_sample_with_bootstrap (bootstrap_ari).",
     "Use 'other' ONLY when no fixed Stage 3 ID fits; always supply non-empty justification (and custom_method_name / custom_methods / custom_metrics / split_strategy_justification) and fix random_state=42 on stochastic steps.",
 ]
@@ -336,7 +338,7 @@ METHODS: list[Stage3CatalogOption] = [
         when_to_use="Testing multiple primary/secondary outcomes or multiple subgroup hypotheses simultaneously.",
         description="Step-down family-wise error rate control across p-values.",
     ),
-    # Supervised Modeling (6)
+    # Supervised Modeling (8)
     Stage3CatalogOption(
         id="LogisticRegression",
         label="Logistic Regression Classifier",
@@ -358,8 +360,16 @@ METHODS: list[Stage3CatalogOption] = [
         label="Gradient Boosting Classifier",
         category="supervised_modeling",
         applicable_tasks=["classification"],
-        when_to_use="High-accuracy non-linear tabular classification benchmark (random_state=42).",
+        when_to_use="High-accuracy non-linear tabular classification for small-to-medium datasets (n_rows < 10,000; random_state=42).",
         description="Stage-wise additive boosted tree classifier for structured tabular predictors.",
+    ),
+    Stage3CatalogOption(
+        id="HistGradientBoostingClassifier",
+        label="Histogram-Based Gradient Boosting Classifier",
+        category="supervised_modeling",
+        applicable_tasks=["classification"],
+        when_to_use="Default boosted-tree classifier for medium-to-large tabular datasets (n_rows >= 10,000, matching scikit-learn's official threshold; random_state=42). Keep canonical 0-missing Stage 4 prep when comparing across model families.",
+        description="LightGBM-inspired histogram-based gradient boosting classifier with fast binned splits and automatic early stopping above 10,000 rows.",
     ),
     Stage3CatalogOption(
         id="RidgeRegression",
@@ -376,6 +386,14 @@ METHODS: list[Stage3CatalogOption] = [
         applicable_tasks=["regression"],
         when_to_use="Non-linear tabular regression benchmark resilient to skewness (random_state=42).",
         description="Tree ensemble regressor predicting continuous outcomes without linearity assumptions.",
+    ),
+    Stage3CatalogOption(
+        id="HistGradientBoostingRegressor",
+        label="Histogram-Based Gradient Boosting Regressor",
+        category="supervised_modeling",
+        applicable_tasks=["regression"],
+        when_to_use="Default non-linear boosted-tree regressor alongside RidgeRegression and RandomForestRegressor (random_state=42; scales efficiently for n_rows >= 10,000).",
+        description="LightGBM-inspired histogram-based gradient boosting regressor for structured tabular prediction.",
     ),
     Stage3CatalogOption(
         id="PermutationImportance",

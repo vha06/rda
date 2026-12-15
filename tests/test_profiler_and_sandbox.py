@@ -8,6 +8,7 @@ import pytest
 
 from rda.core.sandbox import SandboxExecutor
 from rda.runtime import (
+    canonicalize_model_name,
     deduplicate_rows,
     drop_columns,
     evaluate_binary_classifier,
@@ -20,7 +21,9 @@ from rda.runtime import (
     random_train_test_split,
     run_binary_ab_tests,
     run_continuous_ab_tests,
+    run_permutation_importance,
     run_srm_check,
+    run_vif_check,
     stratified_train_test_split,
 )
 from rda.schemas import (
@@ -266,3 +269,90 @@ def test_stage5_runtime_analysis_helpers_are_deterministic() -> None:
     assert clu1 == clu2
     assert clu1["optimal_k"] == 2
     assert all(canonical_re.match(k) for k in clu1)
+
+
+def test_stage5_canonicalize_model_names_and_diagnostics() -> None:
+    from sklearn.linear_model import LogisticRegression, Ridge
+
+    assert canonicalize_model_name("logreg") == "logistic_regression"
+    assert canonicalize_model_name("LogisticRegression") == "logistic_regression"
+    assert canonicalize_model_name("logreg_balanced") == "logistic_regression_balanced"
+    assert canonicalize_model_name("RF") == "random_forest"
+    assert canonicalize_model_name("gb") == "gradient_boosting"
+    assert canonicalize_model_name("HistGradientBoostingClassifier") == "hist_gradient_boosting"
+    assert canonicalize_model_name("RidgeRegression") == "ridge"
+    assert canonicalize_model_name("custom_mlp_v2") == "custom_mlp_v2"
+
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame(
+        {
+            "signal": rng.normal(size=120),
+            "noise": rng.normal(size=120),
+        }
+    )
+    X["collinear"] = X["signal"] * 2.0 + rng.normal(0, 0.05, size=120)
+    y_bin = (X["signal"] + rng.normal(0, 0.25, size=120) > 0).astype(int)
+    y_reg = 3.0 * X["signal"] + rng.normal(0, 0.2, size=120)
+
+    m_alias = evaluate_binary_classifier(
+        LogisticRegression(random_state=42),
+        X.iloc[:80],
+        y_bin[:80],
+        X.iloc[80:],
+        y_bin[80:],
+        "logreg",
+        cv=3,
+        random_state=42,
+    )
+    m_camel = evaluate_binary_classifier(
+        LogisticRegression(random_state=42),
+        X.iloc[:80],
+        y_bin[:80],
+        X.iloc[80:],
+        y_bin[80:],
+        "LogisticRegression",
+        cv=3,
+        random_state=42,
+    )
+    m_canon = evaluate_binary_classifier(
+        LogisticRegression(random_state=42),
+        X.iloc[:80],
+        y_bin[:80],
+        X.iloc[80:],
+        y_bin[80:],
+        "logistic_regression",
+        cv=3,
+        random_state=42,
+    )
+    assert m_alias == m_camel == m_canon
+    assert "logistic_regression_test_roc_auc" in m_alias
+
+    r_camel = evaluate_regressor(
+        Ridge(), X.iloc[:80], y_reg[:80], X.iloc[80:], y_reg[80:], "RidgeRegression", cv=3, random_state=42
+    )
+    r_canon = evaluate_regressor(
+        Ridge(), X.iloc[:80], y_reg[:80], X.iloc[80:], y_reg[80:], "ridge", cv=3, random_state=42
+    )
+    assert r_camel == r_canon
+    assert "ridge_test_rmse" in r_camel
+
+    vif_fail = run_vif_check(X, threshold=10.0)
+    vif_fail_2 = run_vif_check(X, threshold=10.0)
+    assert vif_fail == vif_fail_2
+    assert vif_fail["max_vif"] > 10.0
+    assert set(vif_fail["exceeds_threshold"]) == {"signal", "collinear"}
+
+    vif_pass = run_vif_check(X[["signal", "noise"]], threshold=10.0)
+    assert vif_pass["max_vif"] < 2.0
+    assert vif_pass["exceeds_threshold"] == []
+
+    clf = LogisticRegression(random_state=42).fit(X[["signal", "noise"]].iloc[:80], y_bin[:80])
+    pi1 = run_permutation_importance(
+        clf, X[["signal", "noise"]].iloc[80:], y_bin[80:], scoring="roc_auc", n_repeats=5, top_k=2, random_state=42
+    )
+    pi2 = run_permutation_importance(
+        clf, X[["signal", "noise"]].iloc[80:], y_bin[80:], scoring="roc_auc", n_repeats=5, top_k=2, random_state=42
+    )
+    assert pi1 == pi2
+    assert pi1["top1_feature_name"] == "signal"
+    assert "top1_perm_importance" in pi1 and "top2_perm_importance" in pi1

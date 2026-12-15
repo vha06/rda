@@ -217,6 +217,7 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     common_keys = sorted(set.intersection(*metric_key_sets)) if metric_key_sets else []
     union_keys = sorted(set.union(*metric_key_sets)) if metric_key_sets else []
 
+    n_s5_runs = len(s5_items)
     numeric_metric_stats: dict[str, dict[str, Any]] = {}
     for key in common_keys:
         raw_vals = [md[key].get("value") for md in metric_dicts]
@@ -231,6 +232,41 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
             )
             numeric_metric_stats[key] = {
                 "count": len(vals),
+                "present_runs": len(vals),
+                "total_runs": n_s5_runs,
+                "mean": round(mean_val, 6),
+                "std": round(std_val, 6),
+                "min": round(min(vals), 6),
+                "max": round(max(vals), 6),
+                "cv": cv,
+            }
+
+    common_key_set = set(common_keys)
+    partial_numeric_metric_stats: dict[str, dict[str, Any]] = {}
+    for key in union_keys:
+        if key in common_key_set:
+            continue
+        present_vals = [
+            md[key].get("value")
+            for md in metric_dicts
+            if key in md
+        ]
+        if 2 <= len(present_vals) < n_s5_runs and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool)
+            for v in present_vals
+        ):
+            vals = [float(v) for v in present_vals]
+            mean_val = statistics.mean(vals)
+            std_val = statistics.stdev(vals)
+            cv = (
+                round(std_val / abs(mean_val), 6)
+                if abs(mean_val) > 1e-12
+                else (0.0 if math.isclose(std_val, 0.0) else None)
+            )
+            partial_numeric_metric_stats[key] = {
+                "count": len(vals),
+                "present_runs": len(vals),
+                "total_runs": n_s5_runs,
                 "mean": round(mean_val, 6),
                 "std": round(std_val, 6),
                 "min": round(min(vals), 6),
@@ -271,6 +307,7 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         "common_metric_keys": common_keys,
         "union_metric_keys": union_keys,
         "numeric_metric_stats": numeric_metric_stats,
+        "partial_numeric_metric_stats": partial_numeric_metric_stats,
         "analysis_attempts": [r["manifest"].get("analysis_attempts", 0) for r in runs_data],
     }
 
@@ -459,6 +496,21 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         for key, st in numeric_metric_stats.items():
             md_lines.append(
                 f"| `{key}` | {st['mean']} | {st['std']} | {st['min']} | {st['max']} | {st['cv']} |"
+            )
+        md_lines.append("")
+
+    if partial_numeric_metric_stats:
+        md_lines.extend(
+            [
+                "## Stage 5 Partially Shared Numeric Metrics (>=2 Runs)",
+                "",
+                "| Metric Key | Runs | Mean | Std | Min | Max | CV |",
+                "| :--- | :---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for key, st in partial_numeric_metric_stats.items():
+            md_lines.append(
+                f"| `{key}` | `{st['present_runs']}/{st['total_runs']}` | {st['mean']} | {st['std']} | {st['min']} | {st['max']} | {st['cv']} |"
             )
         md_lines.append("")
 

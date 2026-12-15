@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from rda.cli import app
@@ -868,7 +869,7 @@ def test_describe_stage3_catalog_filtering_and_compare_runs_metrics(tmp_path: Pa
     assert res_full.exit_code == 0, res_full.output
     full_payload = json.loads(res_full.output)
     assert full_payload["stage"] == 3
-    assert full_payload["catalog_version"] == "1.0"
+    assert full_payload["catalog_version"] == "1.1"
     assert full_payload["filtered_task_type"] is None
     assert set(full_payload["catalogs"].keys()) == {
         "methods",
@@ -889,6 +890,24 @@ def test_describe_stage3_catalog_filtering_and_compare_runs_metrics(tmp_path: Pa
     assert "MannWhitneyU" in ht_method_ids
     assert "KMeans" not in ht_method_ids
     assert len(ht_method_ids) < len({m["id"] for m in full_payload["catalogs"]["methods"]})
+
+    res_cls = runner.invoke(
+        app,
+        ["describe-stage", "--stage", "3", "--task-type", "classification", "--json-out"],
+    )
+    assert res_cls.exit_code == 0, res_cls.output
+    cls_method_ids = {m["id"] for m in json.loads(res_cls.output)["catalogs"]["methods"]}
+    assert "HistGradientBoostingClassifier" in cls_method_ids
+    assert "HistGradientBoostingRegressor" not in cls_method_ids
+
+    res_reg = runner.invoke(
+        app,
+        ["describe-stage", "--stage", "3", "--task-type", "regression", "--json-out"],
+    )
+    assert res_reg.exit_code == 0, res_reg.output
+    reg_method_ids = {m["id"] for m in json.loads(res_reg.output)["catalogs"]["methods"]}
+    assert "HistGradientBoostingRegressor" in reg_method_ids
+    assert "HistGradientBoostingClassifier" not in reg_method_ids
 
     runs_dir = tmp_path / "runs"
     ab_csv = Path(__file__).resolve().parents[1] / "datasets" / "ab_pricing_experiment.csv"
@@ -1673,3 +1692,57 @@ def test_describe_stage6_catalog_and_compare_runs_conclusion_metrics(
     assert s6["overall_verdict_agreement"] == 1.0
     assert s6["claim_conclusions_jaccard"] == 1.0
     assert s6["cited_value_fidelity_rates"] == [1.0, 1.0]
+
+
+def test_compare_runs_reports_partial_numeric_metric_stats(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    metric_sets = {
+        "p_run_1": {"shared_auc": 0.90, "only_two_roc": 0.85, "unique_1": 1.0},
+        "p_run_2": {"shared_auc": 0.92, "only_two_roc": 0.87, "unique_2": 2.0},
+        "p_run_3": {"shared_auc": 0.91, "unique_3": 3.0},
+    }
+    for rid, metrics in metric_sets.items():
+        rdir = runs_dir / rid
+        rdir.mkdir(parents=True)
+        _write_json(rdir / "manifest.json", {"run_id": rid, "plan_version": 1})
+        _write_json(
+            rdir / "05_execution_outputs.json",
+            {
+                "run_id": rid,
+                "status": "success",
+                "metrics_ledger": {
+                    "metrics": {
+                        k: {"key": k, "value": v} for k, v in metrics.items()
+                    },
+                    "tables": {},
+                },
+                "assumption_checks": [],
+                "artifact_files": {},
+            },
+        )
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "p_run_1", "p_run_2", "p_run_3", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    cmp_json = json.loads(res_cmp.output)
+    s5 = cmp_json["stage5_execution"]
+    assert s5["common_metric_keys"] == ["shared_auc"]
+    assert s5["metric_key_jaccard"] == pytest.approx(0.3333, abs=1e-4)
+    assert "shared_auc" in s5["numeric_metric_stats"]
+    assert s5["numeric_metric_stats"]["shared_auc"]["present_runs"] == 3
+    assert "only_two_roc" not in s5["numeric_metric_stats"]
+    assert list(s5["partial_numeric_metric_stats"].keys()) == ["only_two_roc"]
+    assert s5["partial_numeric_metric_stats"]["only_two_roc"]["present_runs"] == 2
+    assert s5["partial_numeric_metric_stats"]["only_two_roc"]["total_runs"] == 3
+    assert s5["partial_numeric_metric_stats"]["only_two_roc"]["mean"] == pytest.approx(0.86)
+
+    res_md = runner.invoke(
+        app,
+        ["compare-runs", "p_run_1", "p_run_2", "p_run_3", "--runs-dir", str(runs_dir)],
+    )
+    assert res_md.exit_code == 0, res_md.output
+    assert "## Stage 5 Shared Numeric Metric Variance" in res_md.output
+    assert "## Stage 5 Partially Shared Numeric Metrics (>=2 Runs)" in res_md.output
+    assert "| `only_two_roc` | `2/3` |" in res_md.output
