@@ -217,6 +217,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# RDA runtime outputs & local datasets
+# RDA runtime outputs, local datasets & local experiment reports
 runs/
 datasets/
+docs/report/

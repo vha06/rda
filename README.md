@@ -550,7 +550,7 @@ pytest -v
 ## Empirical Comparison & Baseline Archive
 
 - The original Phase 1 baseline is archived on branch `vanila` (`be6caa9`) for controlled ablation studies.
-- In a controlled 3-way blind ablation (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`, see [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+- In a controlled 3-way blind ablation (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`):
   - **Stage 3 (`Selected methods Jaccard`):** `0.5946 → 0.7659 → 0.844` (`+41.9%` vs. `vanila`), with `1.0` agreement on `split_strategy` and `assumptions`.
   - **Stage 4 (`Prepared shape` & `Output hash agreement`):** `0.3333 → 0.6667 → 1.0`, reaching `0` remaining missing values and **bit-for-bit identical** `train.parquet` / `test.parquet` / `split_meta.json` SHA-256 across all `3/3` runs in `Hà v2`.
   - **Stage 5 (`Metric key Jaccard` & Stability):** jumped `0.1001 → 0.1393 → 0.6169` (`6.2×` vs. `vanila`), with `24` shared `3/3` numeric metrics (`18/24` at `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), and `HistGradientBoosting` achieving `test ROC-AUC = 0.945359` (`CV = 0.0`).
@@ -574,7 +574,6 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Formal 6-stage specification, artifact contracts, retry vs. bounded replan semantics, and `PolicyHook` extension points
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Detailed directory tree and file-by-file reference
-- [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md) — Empirical consistency ablation report (`vanila` vs. upgraded Stage 1–6 on Credit Risk Dataset)
 - [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) and [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) schema cheat sheet
 - `src/rda/` — Core package (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Automated unit and end-to-end integration tests
@@ -584,6 +583,6 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 ## Development Status
 
 - [x] **Phase 1 (Complete — archived on branch `vanila` @ `be6caa9`):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, pilot datasets, and baseline test suite.
-- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 6; `v1.1` for Stage 3 with `HistGradientBoosting`), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers (including `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs` (with `>=2` run partial-overlap stats), `31/31` passing `pytest` suite, and 3-way real-world ablation report (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 6; `v1.1` for Stage 3 with `HistGradientBoosting`), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers (including `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs` (with `>=2` run partial-overlap stats), `31/31` passing `pytest` suite, and 3-way real-world consistency ablation benchmark.
 - [ ] **Phase 2B (Next):** Formalize `ConsistencyPolicy` (addressing `step_id` naming & Stage 6 claim-type drift).
 - [ ] **Phase 3 (Planned):** Extend policy framework to Robustness, Predictability, and Safety dimensions.

@@ -550,7 +550,7 @@ pytest -v
 ## Thực nghiệm Đối chứng & Nhánh lưu trữ Baseline
 
 - Phiên bản nền Phase 1 được lưu trữ nguyên bản tại nhánh `vanila` (`be6caa9`) để phục vụ các thí nghiệm đối chứng (ablation studies).
-- Trong thực nghiệm chạy mù đối chứng 3 mốc (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`, xem chi tiết tại [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+- Trong thực nghiệm chạy mù đối chứng 3 mốc (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`):
   - **Stage 3 (`Selected methods Jaccard`):** tăng `0.5946 → 0.7659 → 0.844` (`+41.9%` so với `vanila`), đồng thuận `1.0` ở `split_strategy` và `assumptions`.
   - **Stage 4 (`Prepared shape` & `Output hash agreement`):** tăng `0.3333 → 0.6667 → 1.0`, đạt `0` giá trị thiếu và **trùng khớp SHA-256 bit-for-bit** cho `train.parquet` / `test.parquet` / `split_meta.json` trên cả `3/3` lượt ở `Hà v2`.
   - **Stage 5 (`Metric key Jaccard` & Ổn định số liệu):** nhảy từ `0.1001 → 0.1393 → 0.6169` (gấp **6.2×** `vanila`), thu được `24` metric số dùng chung `3/3` (`18/24` đạt `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), và `HistGradientBoosting` đạt `test ROC-AUC = 0.945359` (`CV = 0.0`).
@@ -574,7 +574,6 @@ pytest -v
 
 - [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Đặc tả chuẩn luồng 6 giai đoạn, hợp đồng hiện vật, phân biệt *local retry* vs. *bounded replan* và điểm mở rộng `PolicyHooks`
 - [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Cây thư mục chi tiết kèm ghi chú chức năng từng thư mục và tập tin
-- [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md) — Báo cáo thực nghiệm đối chứng tính nhất quán (`vanila` vs. nâng cấp Stage 1–6 trên Credit Risk Dataset)
 - [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Hướng dẫn vận hành chuẩn (lệnh `/rda`) và [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) tài liệu tra cứu schema
 - `src/rda/` — Mã nguồn chính (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
 - `tests/` — Bộ kiểm thử tự động (`pytest`)
@@ -584,6 +583,6 @@ pytest -v
 ## Tiến độ phát triển
 
 - [x] **Phase 1 (Hoàn thành — lưu trữ trên nhánh `vanila` @ `be6caa9`):** Bộ gói Python & CLI `rda` 6 giai đoạn (+ GĐ0), `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, 3 tập dữ liệu pilot và bộ test nền.
-- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 6; `v1.1` cho Stage 3 với `HistGradientBoosting`), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime` (gồm `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs` (bổ sung bảng thống kê metric xuất hiện `>=2` lượt), bộ test `pytest` (`31/31` passed) và báo cáo thực nghiệm 3 mốc (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 6; `v1.1` cho Stage 3 với `HistGradientBoosting`), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime` (gồm `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs` (bổ sung bảng thống kê metric xuất hiện `>=2` lượt), bộ test `pytest` (`31/31` passed) và thực nghiệm đối chứng độ nhất quán 3 mốc trên dữ liệu thực tế.
 - [ ] **Phase 2B (Tiếp theo):** Hoàn thiện `ConsistencyPolicy` (xử lý dao động đặt tên `step_id` và gắn nhãn `claim_type` ở Stage 6).
 - [ ] **Phase 3 (Dự kiến):** Mở rộng chính sách cho *Độ bền bỉ (Robustness)*, *Khả năng dự đoán (Predictability)* và *Tính an toàn (Safety)*.
