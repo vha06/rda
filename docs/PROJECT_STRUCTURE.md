@@ -44,7 +44,7 @@ reliable-agentic-systems/
 │       │   ├── __init__.py                     # Export các danh mục và type alias chuẩn
 │       │   ├── stage1_catalog.py               # Danh mục v1.0 cho Stage 1 (TaskType, ColumnRole, InferenceGoal, Deliverables, Constraints + lối thoát `other`)
 │       │   ├── stage2_catalog.py               # Danh mục v1.0 cho Stage 2 (SemanticRole, AnomalyType, RecommendedAction, ReadinessStatus + lối thoát `other`)
-│       │   ├── stage3_catalog.py               # Danh mục v1.0 cho Stage 3 có lọc theo task_type (MethodId, EvaluationMetricId, SplitStrategyId, AssumptionTypeId + `other`)
+│       │   ├── stage3_catalog.py               # Danh mục v1.1 cho Stage 3 có lọc theo task_type (MethodId, EvaluationMetricId, SplitStrategyId, AssumptionTypeId + `other`)
 │       │   └── stage6_catalog.py               # Danh mục v1.0 cho Stage 6 (OverallVerdict, ClaimType, SupportLevel, EffectDirection, ConfidenceLevel + `other`)
 │       │
 │       ├── schemas/                            # Hợp đồng lược đồ Pydantic v2 cho toàn bộ hiện vật trung gian & nhật ký vết

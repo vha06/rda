@@ -248,7 +248,7 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 ### Stage 3 — Analytical Planning & Approval Gate (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
 - **What happens:**
-  1. The Agent inspects Stage 3's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 3 --run <run_id>` (or `--task-type <task_type>`), which filters the 4 Stage 3 registries (`methods`, `evaluation_metrics`, `split_strategies`, `assumption_types`) to the active problem class and provides the default **Decision Playbook**.
+  1. The Agent inspects Stage 3's **Semi-Open Extensible Catalog (`v1.1`)** via `rda describe-stage --stage 3 --run <run_id>` (or `--task-type <task_type>`), which filters the 4 Stage 3 registries (`methods`, `evaluation_metrics`, `split_strategies`, `assumption_types`) to the active problem class and provides the default **Decision Playbook**.
   2. The Agent builds an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), Stage 2-aligned `preprocessing_ops`, atomic `selected_methods`, `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + fallback strategies), `split_strategy` (+ `split_details`), and deterministic `random_state` parameters. Custom `"other"` entries require explicit justification/`custom_*` names.
   3. `StageGatekeeper` blocks reverse cross-stage dependencies (`stage4_prep` depending on `stage5_execution`) and `VanillaPolicy` cross-checks Stage 1 deliverables + Stage 2 anomalies (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
   - **Interactive Gate (`--mode interactive`, default):** Execution pauses here so the Agent presents `TaskSpec`, `DataProfile`, and `AnalysisPlan` to the user; `StageGatekeeper` blocks Stage 4 until `rda approve-plan` records user confirmation.
@@ -256,7 +256,7 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 - **Why it matters:** Stage 3 is the primary source of methodological divergence. Coupling a task-filtered atomic method catalog, explicit Stage 1–2 cross-checks, and human alignment before execution slashes arbitrary drift across repeated runs while keeping a justified `other` escape hatch.
 
 <details>
-<summary><strong>Stage 3 Semi-Open Catalog Reference (v1.0) — Click to expand Decision Playbook & all 4 categories</strong></summary>
+<summary><strong>Stage 3 Semi-Open Catalog Reference (v1.1) — Click to expand Decision Playbook & all 4 categories</strong></summary>
 
 > Standardized choices served by `rda describe-stage --stage 3 [--run <run_id> | --task-type <type>]` for `03_plan_v{k}.json`. Using `other` requires explicit `justification` / `custom_methods` / `custom_metrics` / `split_strategy_justification`.
 
@@ -301,9 +301,11 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 | `HolmBonferroni` | Hypothesis & Sensitivity | Testing multiple primary/secondary outcomes or multiple subgroup hypotheses simultaneously. | Step-down family-wise error rate control across p-values. |
 | `LogisticRegression` | Supervised Modeling | Interpretable linear baseline for binary/multiclass classification. | Regularized linear probability classifier with interpretable log-odds coefficients. |
 | `RandomForestClassifier` | Supervised Modeling | Non-linear tabular classification capturing interactions (`random_state=42`). | Bagged decision tree ensemble robust to monotonic transforms and outliers. |
-| `GradientBoostingClassifier` | Supervised Modeling | High-accuracy non-linear tabular classification benchmark (`random_state=42`). | Stage-wise additive boosted tree classifier for structured tabular predictors. |
+| `GradientBoostingClassifier` | Supervised Modeling | High-accuracy non-linear tabular classification for small-to-medium datasets (`n_rows < 10,000`; `random_state=42`). | Stage-wise additive boosted tree classifier for structured tabular predictors. |
+| `HistGradientBoostingClassifier` | Supervised Modeling | Default boosted-tree classifier for medium-to-large datasets (`n_rows >= 10,000`, matching scikit-learn threshold; `random_state=42`). Keep 0-missing Stage 4 prep when comparing across model families. | LightGBM-inspired histogram-based gradient boosting classifier with fast binned splits. |
 | `RidgeRegression` | Supervised Modeling | Interpretable linear regression, especially with multicollinearity across scaled features. | OLS regression with L2 penalty shrinking correlated coefficients stably. |
 | `RandomForestRegressor` | Supervised Modeling | Non-linear tabular regression benchmark resilient to skewness (`random_state=42`). | Tree ensemble regressor predicting continuous outcomes without linearity assumptions. |
+| `HistGradientBoostingRegressor` | Supervised Modeling | Default non-linear boosted-tree regressor alongside `RidgeRegression` and `RandomForestRegressor` (`random_state=42`; scales for `n_rows >= 10,000`). | LightGBM-inspired histogram-based gradient boosting regressor for structured tabular prediction. |
 | `PermutationImportance` | Supervised Modeling | Stage 1 includes `feature_importance_ranking` (`random_state=42`). | Model-agnostic importance measuring metric drop when each predictor is randomly shuffled. |
 | `DescriptiveSummaryStats` | Clustering & EDA | Computing subgroup tables, medians/IQRs, Spearman/Pearson correlations in EDA. | Structured descriptive distributions and non-causal bivariate summaries. |
 | `KMeans` | Clustering & EDA | Partitioning scaled numeric entities into compact spherical segments (`random_state=42`). | Centroid-based clustering partitioning observations into k convex segments. |
@@ -541,18 +543,18 @@ pytest -v
 1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) — along with its schema & naming reference at [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — so the Agent follows the 6-stage protocol and CLI contracts.
 2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
    - **Stage 4 (Prep):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
-   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
 
 ---
 
 ## Empirical Comparison & Baseline Archive
 
 - The original Phase 1 baseline is archived on branch `vanila` (`be6caa9`) for controlled ablation studies.
-- In a controlled `3 × vanila` vs. `3 × upgraded Stage 1–6` blind experiment on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`, see [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
-  - **Stage 3 (`Selected methods Jaccard`):** `0.5946 → 0.7659` (`+28.8%`), with `1.0` agreement on `split_strategy` and `assumptions`.
-  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** both doubled (`0.3333 → 0.6667`), reaching `0` remaining missing values in `3/3` runs and bit-for-bit identical `train.parquet` / `test.parquet` on `2/3` runs (`split_meta.json` `3/3`).
-  - **Stage 5 (Stability & metric bloat control):** metric keys compacted from `155–178` to `37–47`, `LogisticRegression` test ROC-AUC spread tightened `20×` (`0.0080 → 0.0004`), and `max_vif` matched `3.7969` across `3/3` runs.
-  - **Stage 6 (Evidence fidelity):** achieved `100%` numerical citation fidelity (`107/107` checked values, `0` mismatches).
+- In a controlled 3-way blind ablation (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`, see [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+  - **Stage 3 (`Selected methods Jaccard`):** `0.5946 → 0.7659 → 0.844` (`+41.9%` vs. `vanila`), with `1.0` agreement on `split_strategy` and `assumptions`.
+  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** `0.3333 → 0.6667 → 1.0`, reaching `0` remaining missing values and **bit-for-bit identical** `train.parquet` / `test.parquet` / `split_meta.json` SHA-256 across all `3/3` runs in `Hà v2`.
+  - **Stage 5 (`Metric key Jaccard` & Stability):** jumped `0.1001 → 0.1393 → 0.6169` (`6.2×` vs. `vanila`), with `24` shared `3/3` numeric metrics (`18/24` at `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), and `HistGradientBoosting` achieving `test ROC-AUC = 0.945359` (`CV = 0.0`).
+  - **Stage 6 (Evidence fidelity):** `Cited evidence Jaccard` jumped `0.0809 → 0.1076 → 0.5021` (`6.2×`), with `100%` numerical citation fidelity (`107/107` in `v1`, `122/122` in `v2`, `0` mismatches).
 
 ---
 
@@ -582,6 +584,6 @@ Three deterministic synthetic datasets (`seed=42`) with planted analytical traps
 ## Development Status
 
 - [x] **Phase 1 (Complete — archived on branch `vanila` @ `be6caa9`):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, pilot datasets, and baseline test suite.
-- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 3, 6), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers, `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs`, `29/29` passing `pytest` suite, and real-world ablation report (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
-- [ ] **Phase 2B (In Progress):** Refine Stage 5 canonical metric key conventions, expand Stage 3 catalog (e.g., `HistGradientBoosting`), and formalize `ConsistencyPolicy`.
+- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 6; `v1.1` for Stage 3 with `HistGradientBoosting`), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers (including `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs` (with `>=2` run partial-overlap stats), `31/31` passing `pytest` suite, and 3-way real-world ablation report (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [ ] **Phase 2B (Next):** Formalize `ConsistencyPolicy` (addressing `step_id` naming & Stage 6 claim-type drift).
 - [ ] **Phase 3 (Planned):** Extend policy framework to Robustness, Predictability, and Safety dimensions.

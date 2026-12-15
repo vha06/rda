@@ -248,7 +248,7 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 ### Stage 3 — Lập kế hoạch phân tích & Cổng duyệt (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
 - **Công việc thực hiện:**
-  1. Agent chạy `rda describe-stage --stage 3 --run <run_id>` (hoặc `--task-type <type>`) để đọc **Danh mục bán mở Giai đoạn 3 (`v1.0`)** đã được tự động lọc gọn theo đúng loại bài toán của Stage 1 cùng **Playbook ghép mặc định**.
+  1. Agent chạy `rda describe-stage --stage 3 --run <run_id>` (hoặc `--task-type <type>`) để đọc **Danh mục bán mở Giai đoạn 3 (`v1.1`)** đã được tự động lọc gọn theo đúng loại bài toán của Stage 1 cùng **Playbook ghép mặc định**.
   2. Agent phân rã bài toán thành đồ thị thực thi không chu trình **DAG** (`03_plan_v{k}.json`), gồm các bước (`stage4_prep` / `stage5_execution`), `preprocessing_ops` ánh xạ từ Stage 2, danh sách phương pháp nguyên tử (`selected_methods`), `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + phương án dự phòng), `split_strategy` (+ `split_details`), và `random_state` cố định. Mọi lựa chọn `"other"` đều bắt buộc giải trình/`custom_*`.
   3. `StageGatekeeper` chặn lỗi phụ thuộc ngược giai đoạn (`stage4_prep` phụ thuộc `stage5_execution`), và `VanillaPolicy` kiểm tra chéo với Stage 1 & Stage 2 (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
   - **Cổng tương tác (`--mode interactive`, mặc định):** Agent dừng tại đây để trình bày tóm tắt `TaskSpec`, `DataProfile` và `AnalysisPlan` cho người dùng; `StageGatekeeper` khóa cứng Stage 4 cho đến khi có `rda approve-plan`.
@@ -256,7 +256,7 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 - **Ý nghĩa:** Đây là điểm phát sinh dao động phương pháp lớn nhất. Kết hợp danh mục phương pháp nguyên tử được lọc theo ngữ cảnh, đối soát tự động với Stage 1–2 và cổng duyệt với người dùng giúp giảm mạnh độ lệch giữa các lần chạy mà vẫn giữ lối mở `other` có kiểm soát.
 
 <details>
-<summary><strong>Tham chiếu Danh mục Bán mở Stage 3 (v1.0) — Bấm để mở rộng Playbook & 4 danh mục</strong></summary>
+<summary><strong>Tham chiếu Danh mục Bán mở Stage 3 (v1.1) — Bấm để mở rộng Playbook & 4 danh mục</strong></summary>
 
 > Danh sách chuẩn do `rda describe-stage --stage 3 [--run <run_id> | --task-type <type>]` cung cấp cho `03_plan_v{k}.json`. Nếu chọn `other` phải đi kèm `justification` / `custom_methods` / `custom_metrics` / `split_strategy_justification`.
 
@@ -301,9 +301,11 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 | `HolmBonferroni` | Kiểm định & Độ nhạy | Khi kiểm định đồng thời nhiều chỉ số hoặc nhiều phân nhóm con. | Hiệu chỉnh p-value theo quy tắc bậc thang Holm-Bonferroni kiểm soát FWER. |
 | `LogisticRegression` | Mô hình có giám sát | Mô hình tuyến tính dễ diễn giải làm baseline cho phân loại. | Hồi quy logistic điều chuẩn xuất xác suất và log-odds dễ giải thích. |
 | `RandomForestClassifier` | Mô hình có giám sát | Phân loại phi tuyến bắt tương tác biến bảng (`random_state=42`). | Tập hợp cây quyết định bagging bền vững với thang đo đơn điệu và ngoại lai. |
-| `GradientBoostingClassifier` | Mô hình có giám sát | Mô hình cây tăng cường độ chính xác cao cho phân loại bảng (`random_state=42`). | Bộ phân loại Gradient Boosting học tuần tự giảm sai số phần dư. |
+| `GradientBoostingClassifier` | Mô hình có giám sát | Mô hình cây tăng cường cho tập nhỏ–vừa (`n_rows < 10,000`; `random_state=42`). | Bộ phân loại Gradient Boosting học tuần tự giảm sai số phần dư. |
+| `HistGradientBoostingClassifier` | Mô hình có giám sát | Bộ phân loại boosting mặc định cho tập trung–lớn (`n_rows >= 10,000`, theo khuyến nghị chính thức của scikit-learn; `random_state=42`). Vẫn giữ Stage 4 `0` missing khi đối chiếu đa mô hình. | Bộ phân loại Gradient Boosting dựa trên histogram (cảm hứng LightGBM) chạy nhanh ở quy mô lớn. |
 | `RidgeRegression` | Mô hình có giám sát | Hồi quy tuyến tính dễ diễn giải, ổn định khi có đa cộng tuyến. | Hồi quy OLS có phạt L2 giúp co hệ số các biến tương quan cao. |
 | `RandomForestRegressor` | Mô hình có giám sát | Hồi quy phi tuyến dữ liệu bảng bền với phân phối lệch (`random_state=42`). | Mô hình rừng ngẫu nhiên dự đoán giá trị liên tục không cần giả định tuyến tính. |
+| `HistGradientBoostingRegressor` | Mô hình có giám sát | Mô hình hồi quy cây boosting mặc định bên cạnh `RidgeRegression` và `RandomForestRegressor` (`random_state=42`; tối ưu cho `n_rows >= 10,000`). | Bộ hồi quy Gradient Boosting dựa trên histogram cho dữ liệu bảng có cấu trúc. |
 | `PermutationImportance` | Mô hình có giám sát | Khi Stage 1 yêu cầu `feature_importance_ranking` (`random_state=42`). | Đo mức sụt giảm hiệu năng trên tập test/CV khi xáo trộn từng đặc trưng. |
 | `DescriptiveSummaryStats` | Phân cụm & EDA | Tính bảng mô tả theo tầng, trung vị/IQR, tương quan Spearman/Pearson trong EDA. | Tổng hợp mô tả phân phối và tương quan phi nhân quả. |
 | `KMeans` | Phân cụm & EDA | Phân nhóm dữ liệu số đã chuẩn hóa thành k cụm hình cầu (`random_state=42`). | Thuật toán phân cụm theo tâm cụm k-means. |
@@ -541,18 +543,18 @@ pytest -v
 1. Nạp hoặc tham chiếu Agent Skill tại [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (hoặc gõ lệnh `/rda` trong khung chat) — kèm tài liệu tham chiếu schema & quy ước đặt tên tại [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — để Agent làm việc đúng quy trình 6 giai đoạn và hợp đồng CLI `rda`.
 2. Trong các script GĐ4 & GĐ5, sử dụng các helper tất định từ [`src/rda/runtime.py`](src/rda/runtime.py):
    - **Stage 4 (Tiền xử lý):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
-   - **Stage 5 (Phân tích & Khai phá):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+   - **Stage 5 (Phân tích & Khai phá):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
 
 ---
 
 ## Thực nghiệm Đối chứng & Nhánh lưu trữ Baseline
 
 - Phiên bản nền Phase 1 được lưu trữ nguyên bản tại nhánh `vanila` (`be6caa9`) để phục vụ các thí nghiệm đối chứng (ablation studies).
-- Trong thực nghiệm chạy mù có đối chứng (`3 × vanila` vs. `3 × nâng cấp Stage 1–6`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`, xem chi tiết tại [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
-  - **Stage 3 (`Selected methods Jaccard`):** tăng từ `0.5946 → 0.7659` (`+28.8%`), đồng thuận `1.0` ở `split_strategy` và `assumptions`.
-  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** đều tăng gấp đôi (`0.3333 → 0.6667`), đạt `0` giá trị thiếu còn sót ở `3/3` lần và trùng khớp SHA-256 bit-for-bit cho `train.parquet` / `test.parquet` ở `2/3` lần (`split_meta.json` `3/3`).
-  - **Stage 5 (Ổn định số liệu & chống phình metric):** số khóa metric thu gọn từ `155–178` xuống `37–47`, biên độ dao động test ROC-AUC của `LogisticRegression` thu hẹp `20×` (`0.0080 → 0.0004`), và `max_vif` khớp tuyệt đối `3.7969` trên `3/3` lần.
-  - **Stage 6 (Trung thực bằng chứng):** kiểm toán đạt `100%` độ trung thực số liệu trích dẫn (`107/107` giá trị kiểm tra, `0` sai lệch).
+- Trong thực nghiệm chạy mù đối chứng 3 mốc (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`, xem chi tiết tại [`docs/report/credit_risk_vanila_vs_ha_experiment.md`](docs/report/credit_risk_vanila_vs_ha_experiment.md)):
+  - **Stage 3 (`Selected methods Jaccard`):** tăng `0.5946 → 0.7659 → 0.844` (`+41.9%` so với `vanila`), đồng thuận `1.0` ở `split_strategy` và `assumptions`.
+  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** tăng `0.3333 → 0.6667 → 1.0`, đạt `0` giá trị thiếu và **trùng khớp SHA-256 bit-for-bit** cho `train.parquet` / `test.parquet` / `split_meta.json` trên cả `3/3` lượt ở `Hà v2`.
+  - **Stage 5 (`Metric key Jaccard` & Ổn định số liệu):** nhảy từ `0.1001 → 0.1393 → 0.6169` (gấp **6.2×** `vanila`), thu được `24` metric số dùng chung `3/3` (`18/24` đạt `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), và `HistGradientBoosting` đạt `test ROC-AUC = 0.945359` (`CV = 0.0`).
+  - **Stage 6 (Trung thực bằng chứng):** `Cited evidence Jaccard` nhảy `0.0809 → 0.1076 → 0.5021` (gấp **6.2×**), kiểm toán đạt `100%` độ trung thực số liệu (`107/107` ở `v1`, `122/122` ở `v2`, `0` sai lệch).
 
 ---
 
@@ -582,6 +584,6 @@ pytest -v
 ## Tiến độ phát triển
 
 - [x] **Phase 1 (Hoàn thành — lưu trữ trên nhánh `vanila` @ `be6caa9`):** Bộ gói Python & CLI `rda` 6 giai đoạn (+ GĐ0), `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, 3 tập dữ liệu pilot và bộ test nền.
-- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 3, 6), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime`, `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs`, bộ test `pytest` (`29/29` passed) và báo cáo thực nghiệm đối chứng thực tế (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
-- [ ] **Phase 2B (Đang thực hiện):** Chuẩn hóa quy ước đặt tên khóa metric Stage 5, mở rộng danh mục Stage 3 (ví dụ `HistGradientBoosting`) và hoàn thiện `ConsistencyPolicy`.
+- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 6; `v1.1` cho Stage 3 với `HistGradientBoosting`), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime` (gồm `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs` (bổ sung bảng thống kê metric xuất hiện `>=2` lượt), bộ test `pytest` (`31/31` passed) và báo cáo thực nghiệm 3 mốc (`docs/report/credit_risk_vanila_vs_ha_experiment.md`).
+- [ ] **Phase 2B (Tiếp theo):** Hoàn thiện `ConsistencyPolicy` (xử lý dao động đặt tên `step_id` và gắn nhãn `claim_type` ở Stage 6).
 - [ ] **Phase 3 (Dự kiến):** Mở rộng chính sách cho *Độ bền bỉ (Robustness)*, *Khả năng dự đoán (Predictability)* và *Tính an toàn (Safety)*.

@@ -43,8 +43,8 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
   - `readiness_summary`: `str` (required)
 
 ### Stage 3: `AnalysisPlan` & `ReplanTrigger` (`rda describe-stage --stage 3 --run <run_id>` → `rda submit-plan` / `rda replan`)
-- **`AnalysisPlan` fields (Semi-Open Catalog `v1.0`):**
-  - `catalog_version`: `"1.0"` (defaults to `STAGE3_CATALOG_VERSION`)
+- **`AnalysisPlan` fields (Semi-Open Catalog `v1.1`):**
+  - `catalog_version`: `"1.1"` (defaults to `STAGE3_CATALOG_VERSION`)
   - `strategy_summary` (`str`, required)
   - `steps` (`list[PlanStep]`, **required, `min_length=1`**):
     - `step_id` (`str`), `stage_target` (`"stage4_prep" | "stage5_execution"`), `description` (`str`), `method` (`MethodId` or `"other"`), `custom_method_name` (`str | null`, **required** if `method="other"`), `justification` (`str | null`, **required** if `method="other"`), `parameters` (`dict` — include `"random_state": 42` for stochastic methods), `depends_on` (`list[str]`) — must form an acyclic DAG and `stage4_prep` steps cannot depend on `stage5_execution` steps.
@@ -80,12 +80,12 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
 
 ## 2. Canonical Naming Conventions (Anti-Drift Guidelines)
 
-### A. Atomic Method Names in `selected_methods` & `steps[*].method` (Stage 3 Catalog v1.0)
+### A. Atomic Method Names in `selected_methods` & `steps[*].method` (Stage 3 Catalog v1.1)
 Use **one atomic canonical method ID per entry** (run `rda describe-stage --stage 3 --run <run_id>` for filtered options; never concatenate methods with `_and_` or `And`):
 - **Prep & Split:** `DeduplicateRows`, `DropIdAndLeakage`, `NormalizeCategories`, `SimpleImputer`, `StandardScaler`, `RobustScaler`, `OneHotEncoder`, `StratifiedTrainTestSplit`, `RandomTrainTestSplit`, `TimeBasedSplit`
 - **Assumptions & Balance:** `ChiSquareSRM`, `CovariateBalanceCheck`, `ShapiroWilk`, `LeveneTest`, `VIFCheck`
 - **Hypothesis Testing & Sensitivity:** `TwoProportionZTest`, `ChiSquareTest`, `FisherExactTest`, `WelchTTest`, `MannWhitneyU`, `BootstrapCI`, `PermutationTest`, `WinsorizedMeanSensitivity`, `OutlierExclusionSensitivity`, `LogTransformSensitivity`, `HolmBonferroni`
-- **Supervised Modeling:** `LogisticRegression`, `RandomForestClassifier`, `GradientBoostingClassifier`, `RidgeRegression`, `RandomForestRegressor`, `PermutationImportance`
+- **Supervised Modeling:** `LogisticRegression`, `RandomForestClassifier`, `GradientBoostingClassifier` (`n_rows < 10,000`), `HistGradientBoostingClassifier` (`n_rows >= 10,000`), `RidgeRegression`, `RandomForestRegressor`, `HistGradientBoostingRegressor`, `PermutationImportance`
 - **Clustering & EDA:** `DescriptiveSummaryStats`, `KMeans`, `HierarchicalClustering`, `SilhouetteAnalysis`, `PCA`
 - **Custom Extension:** `other` (with `custom_methods` / `custom_method_name` + `justification`)
 
@@ -103,10 +103,14 @@ Use **one atomic canonical method ID per entry** (run `rda describe-stage --stag
 - **Deterministic `rda.runtime` Stage 5 Helpers (auto-record canonical metrics + assumption checks):**
   - **Assumption logging:** `record_assumption_check(assumption_type, status="passed"|"failed"|"inconclusive", method=..., statistic=..., p_value=..., fallback_triggered=..., step_id=..., notes="", justification=...)` (`justification` **required** when `assumption_type="other"`).
   - **Hypothesis Testing:** `run_srm_check(df, group_col, ...)`, `run_binary_ab_tests(df, group_col, outcome_col, control_label, treatment_label, step_id=...)`, `run_continuous_ab_tests(df, group_col, outcome_col, control_label, treatment_label, n_boot=1000, winsor_quantile=0.99, random_state=42, step_id=...)`
-  - **Supervised & Clustering:** `evaluate_binary_classifier(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_regressor(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_kmeans_clustering(X, k_range=(2,3,4,5,6), n_bootstrap=10, random_state=42, step_id=...)`
+  - **Supervised & Diagnostics:** `run_vif_check(df, columns=None, threshold=10.0, step_id=...)`, `evaluate_binary_classifier(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_regressor(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `run_permutation_importance(model, X, y, scoring="roc_auc", n_repeats=10, top_k=3, random_state=42, step_id=...)`, `canonicalize_model_name(model_name)`
+  - **Clustering:** `evaluate_kmeans_clustering(X, k_range=(2,3,4,5,6), n_bootstrap=10, random_state=42, step_id=...)`
+- **Canonical `<model>` Prefixes (auto-enforced by `canonicalize_model_name`):**
+  - Use full canonical `snake_case` model prefixes instead of abbreviations: `logistic_regression`, `random_forest`, `gradient_boosting`, `hist_gradient_boosting`, `ridge`, `linear_regression`, `decision_tree`, `extra_trees`, `xgboost`, `lightgbm`, `catboost` (aliases like `logreg`, `rf`, `gb`, `LogisticRegression` automatically normalize to these canonical prefixes; assign `best_model_name = canonicalize_model_name(...)`).
 - **Canonical Metric Keys (`metrics_ledger.json`, `snake_case`, 10–35 keys; put detailed tables in `record_table`):**
   - **Sample counts:** `n_total`, `n_control`, `n_treatment`, `train_rows`, `test_rows`
   - **Randomization / SRM:** `srm_chi2_stat`, `srm_chi2_p_value`
   - **Hypothesis Testing:** `<outcome>_<group>_rate` / `<outcome>_<group>_mean`, `<outcome>_abs_diff`, `<outcome>_rel_lift`, `<outcome>_z_p_value`, `<outcome>_fisher_p_value`, `<outcome>_welch_p_value`, `<outcome>_mwu_p_value`, `<outcome>_boot_ci_low`, `<outcome>_boot_ci_high`, `<outcome>_winsor99_welch_p_value`
   - **Classification / Regression:** `best_model_name`, `<model>_cv_roc_auc_mean`, `<model>_test_roc_auc`, `<model>_test_pr_auc`, `<model>_test_f1`, `<model>_test_precision`, `<model>_test_recall`, `<model>_cv_rmse_mean`, `<model>_test_rmse`, `<model>_test_mae`, `<model>_test_r2`
+  - **Diagnostics & Sensitivity:** `max_vif`, `top1_feature_name`, `top1_perm_importance`, `top2_feature_name`, `top2_perm_importance`, `top3_feature_name`, `top3_perm_importance`, `sens_<scenario>_<metric>` (e.g., `sens_no_outliers_test_roc_auc`)
   - **Clustering:** `optimal_k`, `silhouette_score`, `davies_bouldin_score`, `calinski_harabasz_score`, `bootstrap_ari_mean`

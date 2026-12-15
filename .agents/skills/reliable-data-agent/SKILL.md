@@ -102,7 +102,7 @@ rda exec-prep --run <run_id> --script runs/<run_id>/workspace/tmp/prep.py
 ### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
 Write `runs/<run_id>/workspace/tmp/analysis.py` using `rda.runtime`:
 - Load prepared data via `load_prepared_data()`.
-- **Prefer the deterministic `rda.runtime` analysis helpers** (passing `step_id` matching Stage 3 DAG steps so `ExecutionAudit` verifies full coverage): `run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `evaluate_binary_classifier`, `evaluate_regressor`, `evaluate_kmeans_clustering` (all deterministic with `random_state=42`, emitting canonical `snake_case` keys and assumption results).
+- **Prefer the deterministic `rda.runtime` analysis helpers** (passing `step_id` matching Stage 3 DAG steps so `ExecutionAudit` verifies full coverage): `run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `run_vif_check`, `evaluate_binary_classifier`, `evaluate_regressor`, `run_permutation_importance`, `evaluate_kmeans_clustering` (all deterministic with `random_state=42`, auto-canonicalizing model prefixes via `canonicalize_model_name`, and emitting canonical `snake_case` keys + assumption results).
 - For custom analyses outside those helpers, use `record_metric(key, value, unit=..., step_id=..., notes=...)`, `record_table(name, df)`, and `record_assumption_check(assumption_type, status, method, ..., fallback_triggered=..., step_id=..., justification=...)` (`justification` required if `assumption_type="other"`).
 - Keep total scalar metrics focused (~10–35 keys; avoid >50 scalars) and note that `rda exec-analysis` wipes stale `artifacts/` and re-verifies Stage 4 SHA-256 hashes before each attempt.
 ```bash
