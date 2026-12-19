@@ -542,8 +542,8 @@ pytest -v
 
 1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) — along with its schema & naming reference at [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — so the Agent follows the 6-stage protocol and CLI contracts.
 2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
-   - **Stage 4 (Prep):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
-   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+   - **Stage 4 (Prep):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_collapse_rare_categories_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
+   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `build_baseline_estimator()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
 
 ---
 
