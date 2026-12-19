@@ -125,6 +125,7 @@ TASK_TYPE_TIE_BREAKERS: list[str] = [
     "2. If the query asks to predict a label AND also explore data/drivers (e.g., churn prediction + key drivers), set `task_type='classification'` and put `'eda'` in `secondary_tasks`.",
     "3. If the query compares control vs. treatment arms in an experiment on one or more outcomes, set `task_type='hypothesis_testing'` (never `classification`) and capture secondary outcomes via `column_roles` (`secondary_outcome`).",
     "4. Only use `other` if the core problem genuinely falls outside tabular EDA, hypothesis testing, clustering, classification, and regression, and provide `task_type_justification`.",
+    "5. Put ONLY strict post-outcome leakage columns (e.g., reservation_status, reservation_status_date, post_churn_survey_score) into `excluded_or_suspected_leakage`; keep borderline lifecycle/operational columns (e.g., assigned_room_type, booking_changes) in `predictor_or_covariate` for the canonical Stage 4 baseline and evaluate excluding them via Stage 5 sensitivity ablation.",
 ]
 
 COLUMN_ROLES: list[CatalogOption] = [

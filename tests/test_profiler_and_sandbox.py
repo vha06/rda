@@ -8,12 +8,14 @@ import pytest
 
 from rda.core.sandbox import SandboxExecutor
 from rda.runtime import (
+    build_baseline_estimator,
     canonicalize_model_name,
     deduplicate_rows,
     drop_columns,
     evaluate_binary_classifier,
     evaluate_kmeans_clustering,
     evaluate_regressor,
+    fit_collapse_rare_categories_train_test,
     fit_encode_onehot_train_test,
     fit_impute_train_test,
     fit_scale_train_test,
@@ -356,3 +358,51 @@ def test_stage5_canonicalize_model_names_and_diagnostics() -> None:
     assert pi1 == pi2
     assert pi1["top1_feature_name"] == "signal"
     assert "top1_perm_importance" in pi1 and "top2_perm_importance" in pi1
+
+
+def test_collapse_rare_categories_and_baseline_estimators() -> None:
+    # Deterministic train-only rare category collapsing with alphabetical tie-breaking and NaN preservation
+    tr = pd.DataFrame({"c": ["b", "b", "a", "a", "z", "y", None]})
+    te = pd.DataFrame({"c": ["a", "z", "unseen_only_in_test", "unseen_only_in_test", "unseen_only_in_test", None]})
+    tr_out, te_out = fit_collapse_rare_categories_train_test(tr, te, ["c"], top_k=2, other_label="other")
+    # 'a' and 'b' tie at count=2; 'y' and 'z' have count=1 -> keep 'a','b'
+    assert tr_out["c"].iloc[:4].tolist() == ["b", "b", "a", "a"]
+    assert tr_out["c"].iloc[4:6].tolist() == ["other", "other"]
+    assert pd.isna(tr_out["c"].iloc[6])
+    # Test label frequent ONLY in test must still map to 'other' (train-only fit)
+    assert te_out["c"].iloc[0] == "a"
+    assert te_out["c"].iloc[1:5].tolist() == ["other", "other", "other", "other"]
+    assert pd.isna(te_out["c"].iloc[5])
+
+    # All 7 Stage 3 v1.1 supervised baseline models + alias normalization + determinism
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"x1": rng.normal(size=80), "x2": rng.normal(size=80)})
+    y_cls = (X["x1"] - 0.5 * X["x2"] > 0).astype(int)
+    y_reg = 2.0 * X["x1"] + X["x2"] + rng.normal(0, 0.2, size=80)
+
+    for method_id in (
+        "LogisticRegression",
+        "RandomForestClassifier",
+        "GradientBoostingClassifier",
+        "HistGradientBoostingClassifier",
+    ):
+        e1 = build_baseline_estimator(method_id, task="classification", random_state=42)
+        e2 = build_baseline_estimator(method_id, task="classification", random_state=42)
+        e1.fit(X.iloc[:60], y_cls[:60])
+        e2.fit(X.iloc[:60], y_cls[:60])
+        np.testing.assert_array_equal(e1.predict(X.iloc[60:]), e2.predict(X.iloc[60:]))
+
+    for method_id in (
+        "RidgeRegression",
+        "RandomForestRegressor",
+        "HistGradientBoostingRegressor",
+    ):
+        e1 = build_baseline_estimator(method_id, task="regression", random_state=42)
+        e2 = build_baseline_estimator(method_id, task="regression", random_state=42)
+        e1.fit(X.iloc[:60], y_reg[:60])
+        e2.fit(X.iloc[:60], y_reg[:60])
+        np.testing.assert_allclose(e1.predict(X.iloc[60:]), e2.predict(X.iloc[60:]))
+
+    assert build_baseline_estimator("logreg", class_weight="balanced").class_weight == "balanced"
+    with pytest.raises(ValueError, match="Unsupported baseline estimator"):
+        build_baseline_estimator("unknown_magic_model")
