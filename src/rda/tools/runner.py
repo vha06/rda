@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
-from rda.core.sandbox import SandboxExecutor, SandboxResult
+from rda.core.sandbox import SandboxExecutor, SandboxResult, inspect_sandbox_stderr
 from rda.core.state import RunManager, sha256_file, utc_now_iso
 from rda.policies import get_policy
 from rda.schemas import (
@@ -241,6 +241,9 @@ def run_prep_script(
         env_extra=_build_sandbox_env(run_mgr),
         timeout_sec=timeout_sec,
     )
+    stderr_diag = inspect_sandbox_stderr(
+        res.stderr, exit_code=res.exit_code, timed_out=res.timed_out
+    )
     attempt = AttemptRecord(
         attempt=attempt_num,
         script_snapshot=f"workspace/{snap_name}",
@@ -250,6 +253,10 @@ def run_prep_script(
         stdout_tail=_tail(res.stdout),
         stderr_tail=_tail(res.stderr),
         timestamp=utc_now_iso(),
+        failure_category=stderr_diag["failure_category"],
+        missing_packages=stderr_diag["missing_packages"],
+        remediation_hint=stderr_diag["remediation_hint"],
+        tool_warnings=stderr_diag["tool_warnings"],
     )
 
     prev_attempts: list[AttemptRecord] = []
@@ -287,6 +294,26 @@ def run_prep_script(
         p_res = policy.validate_stage4(prep_result, plan, task_spec)
         policy_warnings = p_res.warnings
         if not p_res.ok:
+            rejected_prep = prep_result.model_copy(update={"status": "failed"})
+            _, rej_hash = run_mgr.save_json("04_prep_result.json", rejected_prep)
+            run_mgr.save_manifest()
+            run_mgr.append_trace(
+                TraceEvent(
+                    timestamp=utc_now_iso(),
+                    run_id=run_mgr.manifest.run_id,
+                    stage="stage4_prep",
+                    action="exec_prep",
+                    status="blocked",
+                    duration_ms=round(res.duration_sec * 1000, 2),
+                    artifact_path="04_prep_result.json",
+                    artifact_sha256=rej_hash,
+                    details={
+                        "attempt": attempt_num,
+                        "policy_errors": p_res.errors,
+                        "policy_warnings": policy_warnings,
+                    },
+                )
+            )
             raise GatekeeperError(f"Policy rejected Stage 4 result: {p_res.errors}")
         _, out_hash = run_mgr.save_json("04_prep_result.json", prep_result)
         run_mgr.mark_stage_completed("stage4_prep")
@@ -352,6 +379,9 @@ def run_analysis_script(
         env_extra=_build_sandbox_env(run_mgr),
         timeout_sec=timeout_sec,
     )
+    stderr_diag = inspect_sandbox_stderr(
+        res.stderr, exit_code=res.exit_code, timed_out=res.timed_out
+    )
     attempt = AttemptRecord(
         attempt=attempt_num,
         script_snapshot=f"workspace/{snap_name}",
@@ -361,6 +391,10 @@ def run_analysis_script(
         stdout_tail=_tail(res.stdout),
         stderr_tail=_tail(res.stderr),
         timestamp=utc_now_iso(),
+        failure_category=stderr_diag["failure_category"],
+        missing_packages=stderr_diag["missing_packages"],
+        remediation_hint=stderr_diag["remediation_hint"],
+        tool_warnings=stderr_diag["tool_warnings"],
     )
 
     prev_attempts: list[AttemptRecord] = []
@@ -446,6 +480,7 @@ def run_analysis_script(
             checked_assumption_types=checked_assumptions,
             unchecked_assumption_types=unchecked_assumptions,
             failed_assumptions_without_fallback=failed_no_fb,
+            silent_tool_warnings=stderr_diag["tool_warnings"],
         )
 
         outputs = ExecutionOutputs(
@@ -462,6 +497,26 @@ def run_analysis_script(
         p_res = policy.validate_stage5(outputs, plan, task_spec)
         policy_warnings = p_res.warnings
         if not p_res.ok:
+            rejected_out = outputs.model_copy(update={"status": "failed"})
+            _, rej_hash = run_mgr.save_json("05_execution_outputs.json", rejected_out)
+            run_mgr.save_manifest()
+            run_mgr.append_trace(
+                TraceEvent(
+                    timestamp=utc_now_iso(),
+                    run_id=run_mgr.manifest.run_id,
+                    stage="stage5_execution",
+                    action="exec_analysis",
+                    status="blocked",
+                    duration_ms=round(res.duration_sec * 1000, 2),
+                    artifact_path="05_execution_outputs.json",
+                    artifact_sha256=rej_hash,
+                    details={
+                        "attempt": attempt_num,
+                        "policy_errors": p_res.errors,
+                        "policy_warnings": policy_warnings,
+                    },
+                )
+            )
             raise GatekeeperError(f"Policy rejected Stage 5 outputs: {p_res.errors}")
         _, out_hash = run_mgr.save_json("05_execution_outputs.json", outputs)
         run_mgr.mark_stage_completed("stage5_execution")

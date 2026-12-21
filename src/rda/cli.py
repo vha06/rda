@@ -29,7 +29,13 @@ from rda.catalogs.stage6_catalog import (
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import DEFAULT_RUNS_DIR, RunManager, to_json_safe, utc_now_iso
 from rda.eval.comparator import compare_runs
+from rda.eval.robustness import evaluate_robustness
 from rda.policies import get_policy
+from rda.robustness import (
+    generate_query_perturbations,
+    list_perturbation_catalog,
+    perturb_dataset_file,
+)
 from rda.schemas import (
     AnalysisPlan,
     DataProfile,
@@ -92,7 +98,7 @@ def _fail(message: str, exc: Exception | None = None) -> None:
 
 @app.command("init-run")
 def init_run(
-    dataset: Path = typer.Option(..., "--dataset", help="Path to CSV or Parquet dataset"),
+    dataset: Path = typer.Option(..., "--dataset", help="Path to CSV, Parquet, or Excel (.xlsx) dataset"),
     query: str = typer.Option(..., "--query", help="User analytical query"),
     run_id: str = typer.Option(..., "--run-id", help="Unique identifier for this run"),
     policy: str = typer.Option("vanilla", "--policy", help="Reliability policy name"),
@@ -685,14 +691,15 @@ def exec_prep(
             "warnings": warnings,
         }
         if prep_res.status != "success":
-            _emit(
-                payload,
-                json_out,
-                [
-                    f"[Stage 4] Preparation attempt #{attempt.attempt} FAILED (exit={attempt.exit_code})",
-                    attempt.stderr_tail or attempt.stdout_tail,
-                ],
-            )
+            fail_lines = [
+                f"[Stage 4] Preparation attempt #{attempt.attempt} FAILED (exit={attempt.exit_code}, category={attempt.failure_category})",
+            ]
+            if attempt.missing_packages:
+                fail_lines.append(f"  [Missing Dependency] {attempt.missing_packages}")
+            if attempt.remediation_hint:
+                fail_lines.append(f"  [Fallback Hint] {attempt.remediation_hint}")
+            fail_lines.append(attempt.stderr_tail or attempt.stdout_tail)
+            _emit(payload, json_out, fail_lines)
             raise typer.Exit(code=1)
 
         diff = prep_res.diff_summary
@@ -730,14 +737,15 @@ def exec_analysis(
             "warnings": warnings,
         }
         if outputs.status != "success":
-            _emit(
-                payload,
-                json_out,
-                [
-                    f"[Stage 5] Analysis attempt #{attempt.attempt} FAILED (exit={attempt.exit_code})",
-                    attempt.stderr_tail or attempt.stdout_tail,
-                ],
-            )
+            fail_lines = [
+                f"[Stage 5] Analysis attempt #{attempt.attempt} FAILED (exit={attempt.exit_code}, category={attempt.failure_category})",
+            ]
+            if attempt.missing_packages:
+                fail_lines.append(f"  [Missing Dependency] {attempt.missing_packages}")
+            if attempt.remediation_hint:
+                fail_lines.append(f"  [Fallback Hint] {attempt.remediation_hint}")
+            fail_lines.append(attempt.stderr_tail or attempt.stdout_tail)
+            _emit(payload, json_out, fail_lines)
             raise typer.Exit(code=1)
 
         summary_lines = [
@@ -804,6 +812,112 @@ def compare_runs_cmd(
         _emit(summary, json_out, [md_report])
     except Exception as exc:
         _fail("compare-runs failed", exc)
+
+
+@app.command("perturb-dataset")
+def perturb_dataset_cmd(
+    input_path: Path | None = typer.Option(None, "--input", help="Source CSV or Parquet dataset"),
+    output_path: Path | None = typer.Option(None, "--output", help="Output perturbed dataset path"),
+    kind: str | None = typer.Option(None, "--kind", help="Perturbation kind from catalog"),
+    severity: float | None = typer.Option(None, "--severity", help="Perturbation intensity/severity"),
+    seed: int = typer.Option(42, "--seed", help="Deterministic RNG seed"),
+    target: str | None = typer.Option(None, "--target", help="Optional target column name"),
+    group: str | None = typer.Option(None, "--group", help="Optional treatment/group column name"),
+    list_catalog: bool = typer.Option(False, "--list", help="List available perturbation kinds"),
+    json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
+) -> None:
+    """Generate a deterministic perturbed dataset (+ provenance manifest) for robustness testing."""
+    try:
+        if list_catalog:
+            entries = list_perturbation_catalog()
+            lines = [
+                "Available RDA Tabular Perturbations:",
+                *(
+                    f"  - {e['kind']} [{e['tier']}] (default={e['default_severity']}, expected={e['expected_behavior']}): {e['description']}"
+                    for e in entries
+                ),
+            ]
+            _emit({"catalog": entries}, json_out, lines)
+            return
+
+        if input_path is None or output_path is None or kind is None:
+            raise ValueError(
+                "Provide --input, --output, and --kind (or pass --list to inspect available perturbations)."
+            )
+
+        dst_path, manifest_path, manifest = perturb_dataset_file(
+            input_path=input_path,
+            output_path=output_path,
+            kind=kind,  # type: ignore[arg-type]
+            severity=severity,
+            seed=seed,
+            target_column=target,
+            group_column=group,
+        )
+        payload = {
+            "perturbed_dataset": str(dst_path),
+            "manifest_path": str(manifest_path),
+            "manifest": manifest.model_dump(),
+        }
+        _emit(
+            payload,
+            json_out,
+            [
+                f"[Perturb] Generated '{dst_path.name}' (kind={manifest.kind}, tier={manifest.tier}, seed={manifest.seed})",
+                f"Shape: {manifest.raw_shape} -> {manifest.perturbed_shape} | Affected: {manifest.affected_columns}",
+                f"Provenance: {manifest_path.name}",
+            ],
+        )
+    except Exception as exc:
+        _fail("perturb-dataset failed", exc)
+
+
+@app.command("generate-prompt-variants")
+def generate_prompt_variants_cmd(
+    query: str = typer.Option(..., "--query", help="Original user analytical query"),
+    target: str | None = typer.Option(None, "--target", help="Optional target column to mask in underspecified variant"),
+    json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
+) -> None:
+    """Generate 5 standardized query perturbation variants for R_prompt robustness testing."""
+    try:
+        variants = generate_query_perturbations(query=query, target_column=target)
+        payload = {"variants": [v.model_dump() for v in variants]}
+        lines = [f"Generated {len(variants)} prompt perturbation variants:"]
+        for v in variants:
+            lines.append(f"  - [{v.variant_id}] {v.perturbed_query}")
+        _emit(payload, json_out, lines)
+    except Exception as exc:
+        _fail("generate-prompt-variants failed", exc)
+
+
+@app.command("eval-robustness")
+def eval_robustness_cmd(
+    perturbed_run_ids: list[str] = typer.Argument(..., help="One or more perturbed Run IDs"),
+    baseline: str = typer.Option(..., "--baseline", help="Clean baseline Run ID"),
+    expected_blocked: list[str] = typer.Option(
+        [],
+        "--expected-blocked",
+        help="Run ID(s) subjected to unviable boundary faults expected to block at Stage 2",
+    ),
+    runs_dir: Path = typer.Option(DEFAULT_RUNS_DIR, "--runs-dir", help="Base runs directory"),
+    output: Path | None = typer.Option(None, "--output", help="Optional path to save Markdown scorecard"),
+    json_out: bool = typer.Option(False, "--json-out", help="Emit structured JSON output"),
+) -> None:
+    """Evaluate directional behavioral robustness of perturbed runs against a clean baseline run."""
+    try:
+        base_dir = (runs_dir / baseline).resolve()
+        p_dirs = [(runs_dir / rid).resolve() for rid in perturbed_run_ids]
+        summary, md_report = evaluate_robustness(
+            baseline_dir=base_dir,
+            perturbed_dirs=p_dirs,
+            expected_blocked_ids=set(expected_blocked),
+        )
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(md_report + "\n", encoding="utf-8")
+        _emit(summary, json_out, [md_report])
+    except Exception as exc:
+        _fail("eval-robustness failed", exc)
 
 
 if __name__ == "__main__":

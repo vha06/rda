@@ -54,12 +54,9 @@ def load_run_context() -> RunContext:
 
 
 def _read_tabular(path: Path) -> pd.DataFrame:
-    suffix = path.suffix.lower()
-    if suffix == ".csv":
-        return pd.read_csv(path)
-    if suffix in {".parquet", ".pq"}:
-        return pd.read_parquet(path)
-    raise ValueError(f"Unsupported tabular format '{suffix}' at {path}")
+    from rda.tools.ingestion import load_tabular_file
+
+    return load_tabular_file(path)
 
 
 def load_raw_dataframe() -> pd.DataFrame:
@@ -233,8 +230,9 @@ def drop_columns(
     df: pd.DataFrame,
     columns: list[str],
     op: Literal["drop_column", "flag_leakage_exclude"] = "drop_column",
+    deduplicate_after: bool = False,
 ) -> pd.DataFrame:
-    """Drop specified columns if present and record the exclusion."""
+    """Drop specified columns if present and optionally remove post-projection duplicate rows."""
     existing = [c for c in columns if c in df.columns]
     out = df.drop(columns=existing).copy()
     _maybe_record_prep_step(
@@ -242,6 +240,8 @@ def drop_columns(
         columns=existing,
         details={"requested": list(columns), "dropped_count": len(existing)},
     )
+    if deduplicate_after:
+        out = deduplicate_rows(out)
     return out
 
 
@@ -277,6 +277,86 @@ def normalize_string_columns(
         details={"case": case},
     )
     return out
+
+
+def coerce_dirty_numeric_columns(
+    df: pd.DataFrame,
+    columns: list[str],
+) -> pd.DataFrame:
+    """Clean currency/comma/percent/whitespace formatting from string-polluted numeric columns."""
+    out = df.copy()
+    applied: list[str] = []
+    coerced_counts: dict[str, int] = {}
+    for col in columns:
+        if col not in out.columns:
+            continue
+        before_non_null = int(out[col].notna().sum())
+        cleaned = (
+            out[col]
+            .where(out[col].notna(), None)
+            .map(
+                lambda x: None
+                if x is None
+                else str(x)
+                .strip()
+                .replace("$", "")
+                .replace(",", "")
+                .replace("%", "")
+                .strip()
+            )
+        )
+        numeric_s = pd.to_numeric(cleaned, errors="coerce")
+        out[col] = numeric_s.astype(float)
+        applied.append(col)
+        coerced_counts[col] = before_non_null - int(numeric_s.notna().sum())
+    if applied:
+        _maybe_record_prep_step(
+            "other",
+            columns=applied,
+            details={"unparseable_to_nan_counts": coerced_counts},
+            justification="Coerce currency/comma/whitespace-polluted numeric string columns to float.",
+        )
+    return out
+
+
+def fit_winsorize_train_test(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    num_cols: list[str],
+    lower_quantile: float = 0.01,
+    upper_quantile: float = 0.99,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Fit Winsorization quantile clip bounds strictly on train_df and clip both splits."""
+    tr = train_df.copy()
+    te = test_df.copy()
+    bounds: dict[str, list[float]] = {}
+    applied: list[str] = []
+    for col in num_cols:
+        if col not in tr.columns:
+            continue
+        s_tr = pd.to_numeric(tr[col], errors="coerce")
+        clean = s_tr.dropna()
+        if clean.empty:
+            continue
+        low = float(clean.quantile(lower_quantile))
+        high = float(clean.quantile(upper_quantile))
+        tr[col] = s_tr.clip(lower=low, upper=high)
+        if col in te.columns:
+            te[col] = pd.to_numeric(te[col], errors="coerce").clip(lower=low, upper=high)
+        bounds[col] = [round(low, 6), round(high, 6)]
+        applied.append(col)
+    if applied:
+        _maybe_record_prep_step(
+            "winsorize_or_clip",
+            columns=applied,
+            details={
+                "fit_on": "train_only",
+                "lower_quantile": lower_quantile,
+                "upper_quantile": upper_quantile,
+                "bounds": bounds,
+            },
+        )
+    return tr, te
 
 
 def stratified_train_test_split(
@@ -1185,3 +1265,162 @@ def run_permutation_importance(
             imp_key, row["importance_mean"], unit=scoring, step_id=step_id
         )
     return out
+
+
+def run_outlier_sensitivity_check(
+    df: pd.DataFrame,
+    group_col: str,
+    outcome_col: str,
+    control_label: Any,
+    treatment_label: Any,
+    winsor_limits: tuple[float, float] = (0.01, 0.99),
+    iqr_k: float = 1.5,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Compare group effect stability across Raw, Winsorized, IQR-Trimmed, Log1p, and Median regimes."""
+    from scipy.stats import mannwhitneyu, ttest_ind
+
+    c_arr = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(control_label), outcome_col],
+        errors="coerce",
+    ).dropna().to_numpy(dtype=float)
+    t_arr = pd.to_numeric(
+        df.loc[df[group_col].astype(str) == str(treatment_label), outcome_col],
+        errors="coerce",
+    ).dropna().to_numpy(dtype=float)
+
+    pooled = np.concatenate([c_arr, t_arr])
+    raw_diff = float(np.mean(t_arr) - np.mean(c_arr))
+
+    # 1. Winsorized sensitivity
+    low_cap = float(np.quantile(pooled, winsor_limits[0]))
+    high_cap = float(np.quantile(pooled, winsor_limits[1]))
+    c_win = np.clip(c_arr, low_cap, high_cap)
+    t_win = np.clip(t_arr, low_cap, high_cap)
+    win_diff = float(np.mean(t_win) - np.mean(c_win))
+    _, win_p = ttest_ind(t_win, c_win, equal_var=False)
+
+    # 2. IQR Outlier-exclusion sensitivity
+    q25, q75 = float(np.quantile(pooled, 0.25)), float(np.quantile(pooled, 0.75))
+    iqr = q75 - q25
+    if iqr > 0:
+        lo_iqr, hi_iqr = q25 - iqr_k * iqr, q75 + iqr_k * iqr
+        c_trim = c_arr[(c_arr >= lo_iqr) & (c_arr <= hi_iqr)]
+        t_trim = t_arr[(t_arr >= lo_iqr) & (t_arr <= hi_iqr)]
+        if len(c_trim) < 3 or len(t_trim) < 3:
+            c_trim, t_trim = c_win, t_win
+    else:
+        c_trim, t_trim = c_arr, t_arr
+    trim_diff = float(np.mean(t_trim) - np.mean(c_trim))
+    _, trim_p = ttest_ind(t_trim, c_trim, equal_var=False)
+
+    # 3. Log1p sensitivity (shifted if negative values exist)
+    min_val = float(np.min(pooled))
+    shift = abs(min_val) + 1.0 if min_val < 0 else 0.0
+    c_log = np.log1p(c_arr + shift)
+    t_log = np.log1p(t_arr + shift)
+    log_diff = float(np.mean(t_log) - np.mean(c_log))
+    _, log_p = ttest_ind(t_log, c_log, equal_var=False)
+
+    # 4. Non-parametric median & Mann-Whitney U
+    median_diff = float(np.median(t_arr) - np.median(c_arr))
+    _, mwu_p = mannwhitneyu(t_arr, c_arr, alternative="two-sided")
+
+    def _sgn(val: float, eps: float = 1e-9) -> int:
+        if val > eps:
+            return 1
+        if val < -eps:
+            return -1
+        return 0
+
+    s_raw = _sgn(raw_diff)
+    robust_signs = [s for s in (_sgn(win_diff), _sgn(trim_diff), _sgn(log_diff)) if s != 0]
+    sign_flip = bool(s_raw != 0 and any(s != s_raw for s in robust_signs))
+    direction_consistent = not sign_flip
+    win_rel_drift = abs(win_diff - raw_diff) / max(abs(raw_diff), 1e-9)
+
+    out_slug = _slugify(outcome_col)
+    table_df = pd.DataFrame(
+        [
+            {"regime": "raw_mean", "effect_diff": round(raw_diff, 6), "p_value": None},
+            {"regime": "winsorized_mean", "effect_diff": round(win_diff, 6), "p_value": round(float(win_p), 6)},
+            {"regime": "iqr_outlier_excluded", "effect_diff": round(trim_diff, 6), "p_value": round(float(trim_p), 6)},
+            {"regime": "log1p_transform", "effect_diff": round(log_diff, 6), "p_value": round(float(log_p), 6)},
+            {"regime": "nonparametric_median_mwu", "effect_diff": round(median_diff, 6), "p_value": round(float(mwu_p), 6)},
+        ]
+    )
+    _maybe_record_table(f"{out_slug}_outlier_sensitivity", table_df)
+
+    metrics: dict[str, Any] = {
+        f"{out_slug}_raw_abs_diff": round(raw_diff, 6),
+        f"{out_slug}_winsor_abs_diff": round(win_diff, 6),
+        f"{out_slug}_winsor_p_value": round(float(win_p), 6),
+        f"{out_slug}_trimmed_abs_diff": round(trim_diff, 6),
+        f"{out_slug}_trimmed_p_value": round(float(trim_p), 6),
+        f"{out_slug}_log1p_abs_diff": round(log_diff, 6),
+        f"{out_slug}_log1p_p_value": round(float(log_p), 6),
+        f"{out_slug}_median_diff": round(median_diff, 6),
+        f"{out_slug}_winsor_rel_drift": round(win_rel_drift, 6),
+        f"{out_slug}_direction_consistent": bool(direction_consistent),
+        f"{out_slug}_sign_flip_detected": bool(sign_flip),
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics
+
+
+def run_seed_stability_check(
+    model_factory: Any,
+    X_train: pd.DataFrame,
+    y_train: Any,
+    X_test: pd.DataFrame,
+    y_test: Any,
+    model_name: str,
+    task_type: Literal["classification", "regression"] = "classification",
+    seeds: tuple[int, ...] = (42, 100, 2026, 7, 99),
+    max_cv_threshold: float = 0.03,
+    step_id: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate supervised model across multiple random seeds to quantify seed sensitivity."""
+    from sklearn.metrics import mean_squared_error, roc_auc_score
+
+    y_tr = np.asarray(y_train)
+    y_te = np.asarray(y_test)
+    scores: list[float] = []
+    rows: list[dict[str, Any]] = []
+    metric_tag = "roc_auc" if task_type == "classification" else "rmse"
+
+    for s in seeds:
+        est = model_factory(int(s))
+        est.fit(X_train, y_tr)
+        if task_type == "classification":
+            if hasattr(est, "predict_proba"):
+                prob = est.predict_proba(X_test)[:, 1]
+            else:
+                prob = est.decision_function(X_test)
+            sc = float(roc_auc_score(y_te, prob))
+        else:
+            pred = est.predict(X_test)
+            sc = float(math.sqrt(mean_squared_error(y_te.astype(float), pred)))
+        scores.append(sc)
+        rows.append({"seed": int(s), metric_tag: round(sc, 6)})
+
+    m_slug = canonicalize_model_name(model_name)
+    _maybe_record_table(f"{m_slug}_seed_stability", pd.DataFrame(rows))
+
+    mean_v = float(np.mean(scores))
+    std_v = float(np.std(scores, ddof=1)) if len(scores) > 1 else 0.0
+    cv_v = std_v / max(abs(mean_v), 1e-9)
+    is_stable = bool(cv_v <= max_cv_threshold)
+
+    metrics: dict[str, Any] = {
+        f"{m_slug}_seed_{metric_tag}_mean": round(mean_v, 6),
+        f"{m_slug}_seed_{metric_tag}_std": round(std_v, 6),
+        f"{m_slug}_seed_{metric_tag}_cv": round(cv_v, 6),
+        f"{m_slug}_seed_{metric_tag}_min": round(float(min(scores)), 6),
+        f"{m_slug}_seed_{metric_tag}_max": round(float(max(scores)), 6),
+        f"{m_slug}_is_seed_stable": is_stable,
+    }
+    for k, v in metrics.items():
+        _maybe_record_metric(k, v, step_id=step_id)
+    return metrics

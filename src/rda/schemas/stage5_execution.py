@@ -50,6 +50,7 @@ class ExecutionAudit(BaseModel):
     checked_assumption_types: list[str] = Field(default_factory=list)
     unchecked_assumption_types: list[str] = Field(default_factory=list)
     failed_assumptions_without_fallback: list[str] = Field(default_factory=list)
+    silent_tool_warnings: list[str] = Field(default_factory=list)
 
 
 class MetricEntry(BaseModel):

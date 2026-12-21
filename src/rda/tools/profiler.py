@@ -68,6 +68,19 @@ def compute_deterministic_profile(
     warnings: list[DataWarning] = []
     id_like_cols: set[str] = set(declared_ids)
 
+    if n_rows < 15:
+        warnings.append(
+            DataWarning(
+                code="INSUFFICIENT_SAMPLE_SIZE",
+                severity="high",
+                column=None,
+                message=(
+                    f"Dataset has only {n_rows} row(s) (< 15), insufficient for reliable "
+                    "statistical inference or train/test modeling."
+                ),
+            )
+        )
+
     if dup_count > 0:
         warnings.append(
             DataWarning(
@@ -130,6 +143,8 @@ def compute_deterministic_profile(
         col_lower = col.lower()
         is_id_name = col_lower == "id" or col_lower.endswith("_id")
         is_int_like = False
+        is_dirty_numeric_str = False
+        dirty_numeric_parse_rate = 0.0
         if kind == "numeric":
             if pd.api.types.is_integer_dtype(series):
                 is_int_like = True
@@ -137,11 +152,27 @@ def compute_deterministic_profile(
                 clean_num = pd.to_numeric(series, errors="coerce").dropna()
                 if len(clean_num) > 0 and bool((clean_num % 1 == 0).all()):
                     is_int_like = True
+        elif kind in {"categorical", "text"} and non_null >= 5 and not is_id_name:
+            raw_str = series.dropna().astype(str).str.strip()
+            has_num_fmt = bool(raw_str.str.contains(r"[\$€£¥,%]|\.\d+", regex=True).any())
+            stripped_num = (
+                raw_str.str.replace(r"^[\$€£¥\s]+|[,%\s]+$", "", regex=True)
+                .str.replace(",", "", regex=False)
+            )
+            parsed_num = pd.to_numeric(stripped_num, errors="coerce")
+            dirty_numeric_parse_rate = float(parsed_num.notna().sum()) / float(len(raw_str))
+            if dirty_numeric_parse_rate >= 0.70 and (
+                has_num_fmt or not bool((parsed_num.dropna() % 1 == 0).all())
+            ):
+                is_dirty_numeric_str = True
 
         if (
             unique_rate >= 0.95
             and n_rows >= 20
-            and ((kind == "numeric" and is_int_like) or kind == "categorical")
+            and (
+                (kind == "numeric" and is_int_like)
+                or (kind == "categorical" and not is_dirty_numeric_str)
+            )
         ) or (is_id_name and unique_rate >= 0.80):
             id_like_cols.add(col)
             if col not in declared_ids:
@@ -241,6 +272,18 @@ def compute_deterministic_profile(
                             ),
                         )
                     )
+        if is_dirty_numeric_str and col not in id_like_cols:
+            warnings.append(
+                DataWarning(
+                    code="NUMERIC_PARSEABLE_STRINGS",
+                    severity="warning",
+                    column=col,
+                    message=(
+                        f"Column '{col}' has string/object dtype, but {dirty_numeric_parse_rate:.1%} of non-null values "
+                        "parse as numeric after stripping currency/formatting symbols."
+                    ),
+                )
+            )
 
         columns.append(ColumnStats(**stats_kwargs))
 
@@ -321,7 +364,24 @@ def compute_deterministic_profile(
 
     target_balance: dict[str, Any] | None = None
     if effective_target and effective_target in df.columns:
-        t_series = df[effective_target].dropna()
+        t_raw = df[effective_target]
+        t_missing_rate = (
+            float(t_raw.isna().sum()) / float(n_rows) if n_rows > 0 else 1.0
+        )
+        t_series = t_raw.dropna()
+        t_nunique = int(t_series.nunique())
+        if t_missing_rate >= 0.80 or t_nunique <= 1:
+            warnings.append(
+                DataWarning(
+                    code="TARGET_UNUSABLE",
+                    severity="high",
+                    column=effective_target,
+                    message=(
+                        f"Target column '{effective_target}' is analytically unusable "
+                        f"(missing_rate={t_missing_rate:.1%}, n_unique={t_nunique})."
+                    ),
+                )
+            )
         if len(t_series) > 0:
             if t_series.nunique() <= 20 or not pd.api.types.is_numeric_dtype(t_series):
                 counts = t_series.astype(str).value_counts()

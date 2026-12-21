@@ -452,6 +452,10 @@ class VanillaPolicy(BasePolicy):
                 warnings.append(
                     f"FAILED_ASSUMPTION_NO_FALLBACK: Failed assumption check(s) {audit.failed_assumptions_without_fallback} omit fallback_triggered."
                 )
+            if audit.silent_tool_warnings:
+                warnings.append(
+                    f"SILENT_TOOL_WARNING: Stage 5 exited 0 but emitted numerical/convergence warning(s): {audit.silent_tool_warnings}"
+                )
 
         return PolicyResult(ok=True, warnings=warnings)
 

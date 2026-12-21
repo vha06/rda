@@ -98,6 +98,15 @@ class AttemptRecord(BaseModel):
     stdout_tail: str
     stderr_tail: str
     timestamp: str
+    failure_category: Literal[
+        "missing_dependency",
+        "timeout",
+        "syntax_error",
+        "runtime_exception",
+    ] | None = None
+    missing_packages: list[str] = Field(default_factory=list)
+    remediation_hint: str | None = None
+    tool_warnings: list[str] = Field(default_factory=list)
 
 
 class PrepResult(BaseModel):
