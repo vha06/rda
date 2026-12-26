@@ -297,6 +297,31 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         for item in s5_items
         if (item.get("execution_audit") or {}).get("covered_step_ids")
     ]
+    executed_method_sets: list[set[str]] = []
+    for r in runs_data:
+        s5 = r.get("stage5")
+        if s5 is None:
+            continue
+        covered_ids = set(
+            (s5.get("execution_audit") or {}).get("covered_step_ids", [])
+        )
+        if not covered_ids:
+            continue
+        step_method_map: dict[str, str] = {}
+        for step in (r.get("stage3") or {}).get("steps", []):
+            sid = step.get("step_id")
+            if not sid:
+                continue
+            method = step.get("method")
+            if method == "other" and step.get("custom_method_name"):
+                step_method_map[sid] = str(step["custom_method_name"])
+            elif method:
+                step_method_map[sid] = str(method)
+        mapped_methods = {
+            step_method_map[sid] for sid in covered_ids if sid in step_method_map
+        }
+        if mapped_methods:
+            executed_method_sets.append(mapped_methods)
 
     stage5_summary = {
         "runs_present": len(s5_items),
@@ -304,6 +329,7 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
         "assumption_types_jaccard": _mean_pairwise_jaccard(assumption_type_sets),
         "assumption_outcomes_jaccard": _mean_pairwise_jaccard(assumption_outcome_sets),
         "executed_step_ids_jaccard": _mean_pairwise_jaccard(executed_step_sets),
+        "executed_methods_jaccard": _mean_pairwise_jaccard(executed_method_sets),
         "common_metric_keys": common_keys,
         "union_metric_keys": union_keys,
         "numeric_metric_stats": numeric_metric_stats,
@@ -468,6 +494,10 @@ def compare_runs(run_dirs: list[Path]) -> tuple[dict[str, Any], str]:
     if stage5_summary["executed_step_ids_jaccard"] is not None:
         md_lines.append(
             f"| Stage 5 (Execution) | Executed step IDs Jaccard | `{stage5_summary['executed_step_ids_jaccard']}` |"
+        )
+    if stage5_summary["executed_methods_jaccard"] is not None:
+        md_lines.append(
+            f"| Stage 5 (Execution) | Executed methods Jaccard | `{stage5_summary['executed_methods_jaccard']}` |"
         )
     md_lines.extend(
         [

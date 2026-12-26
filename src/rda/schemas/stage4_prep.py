@@ -13,6 +13,7 @@ PrepOpId = Literal[
     "normalize_strings",
     "impute",
     "scale_features",
+    "collapse_rare_categories",
     "encode_categorical",
     "log_or_power_transform",
     "winsorize_or_clip",

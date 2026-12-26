@@ -506,6 +506,52 @@ def fit_scale_train_test(
     return tr, te
 
 
+def fit_collapse_rare_categories_train_test(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    cat_cols: list[str],
+    top_k: int = 15,
+    other_label: str = "other",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Collapse rare categories outside train-only top_k labels deterministically into other_label."""
+    cols = [c for c in cat_cols if c in train_df.columns]
+    tr = train_df.copy()
+    te = test_df.copy()
+    if not cols:
+        return tr, te
+
+    kept_map: dict[str, list[str]] = {}
+    for col in cols:
+        non_null_tr = tr[col].dropna().astype(str)
+        counts = non_null_tr.value_counts()
+        ordered = sorted(counts.items(), key=lambda kv: (-int(kv[1]), kv[0]))
+        kept = [k for k, _ in ordered[: max(0, int(top_k))]]
+        kept_set = set(kept)
+        kept_map[col] = kept
+
+        tr_mask = tr[col].notna()
+        if tr_mask.any():
+            tr_vals = tr.loc[tr_mask, col].astype(str)
+            tr.loc[tr_mask, col] = tr_vals.where(tr_vals.isin(kept_set), other_label)
+
+        te_mask = te[col].notna()
+        if col in te.columns and te_mask.any():
+            te_vals = te.loc[te_mask, col].astype(str)
+            te.loc[te_mask, col] = te_vals.where(te_vals.isin(kept_set), other_label)
+
+    _maybe_record_prep_step(
+        "collapse_rare_categories",
+        columns=cols,
+        details={
+            "fit_on": "train_only",
+            "top_k": int(top_k),
+            "other_label": other_label,
+            "kept_counts": {c: len(v) for c, v in kept_map.items()},
+        },
+    )
+    return tr, te
+
+
 def fit_encode_onehot_train_test(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -931,6 +977,102 @@ def run_continuous_ab_tests(
     for k, v in metrics.items():
         _maybe_record_metric(k, v, step_id=step_id)
     return metrics
+
+
+def build_baseline_estimator(
+    method_id: str,
+    task: Literal["classification", "regression"] = "classification",
+    class_weight: str | dict[Any, float] | None = None,
+    random_state: int = 42,
+) -> Any:
+    """Construct a deterministic scikit-learn baseline estimator matching Stage 3 Catalog v1.1."""
+    raw_lower = str(method_id).strip().lower()
+    inferred_task: Literal["classification", "regression"] = task
+    if (
+        "regressor" in raw_lower
+        or ("regression" in raw_lower and "logistic" not in raw_lower)
+        or "ridge" in raw_lower
+    ):
+        inferred_task = "regression"
+
+    canon = canonicalize_model_name(method_id)
+    if canon == "logistic_regression":
+        from sklearn.linear_model import LogisticRegression
+
+        return LogisticRegression(
+            max_iter=1000,
+            class_weight=class_weight,
+            random_state=random_state,
+        )
+    if canon == "random_forest":
+        if inferred_task == "regression":
+            from sklearn.ensemble import RandomForestRegressor
+
+            return RandomForestRegressor(
+                n_estimators=200,
+                max_depth=None,
+                min_samples_leaf=1,
+                n_jobs=-1,
+                random_state=random_state,
+            )
+        from sklearn.ensemble import RandomForestClassifier
+
+        return RandomForestClassifier(
+            n_estimators=200,
+            max_depth=None,
+            min_samples_leaf=1,
+            class_weight=class_weight,
+            n_jobs=-1,
+            random_state=random_state,
+        )
+    if canon == "gradient_boosting":
+        if inferred_task == "regression":
+            from sklearn.ensemble import GradientBoostingRegressor
+
+            return GradientBoostingRegressor(
+                n_estimators=100,
+                learning_rate=0.1,
+                max_depth=3,
+                random_state=random_state,
+            )
+        from sklearn.ensemble import GradientBoostingClassifier
+
+        return GradientBoostingClassifier(
+            n_estimators=100,
+            learning_rate=0.1,
+            max_depth=3,
+            random_state=random_state,
+        )
+    if canon == "hist_gradient_boosting":
+        if inferred_task == "regression":
+            from sklearn.ensemble import HistGradientBoostingRegressor
+
+            return HistGradientBoostingRegressor(
+                max_iter=100,
+                learning_rate=0.1,
+                random_state=random_state,
+            )
+        from sklearn.ensemble import HistGradientBoostingClassifier
+
+        return HistGradientBoostingClassifier(
+            max_iter=100,
+            learning_rate=0.1,
+            class_weight=class_weight,
+            random_state=random_state,
+        )
+    if canon == "ridge":
+        from sklearn.linear_model import Ridge
+
+        return Ridge(alpha=1.0, random_state=random_state)
+    if canon == "linear_regression":
+        from sklearn.linear_model import LinearRegression
+
+        return LinearRegression()
+
+    raise ValueError(
+        f"Unsupported baseline estimator '{method_id}' "
+        f"(canonical='{canon}', task='{inferred_task}')."
+    )
 
 
 def evaluate_binary_classifier(

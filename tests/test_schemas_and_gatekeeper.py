@@ -12,6 +12,7 @@ from rda.catalogs import (
     STAGE2_CATALOG_VERSION,
     STAGE3_CATALOG_VERSION,
     STAGE6_CATALOG_VERSION,
+    get_stage6_catalog_dict,
 )
 from rda.cli import app
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
@@ -831,6 +832,16 @@ def test_stage5_execution_audit_and_policy_warnings(tmp_path: Path) -> None:
 
 def test_stage6_catalog_escape_hatch_and_value_fidelity_audit(tmp_path: Path) -> None:
     assert STAGE6_CATALOG_VERSION == "1.0"
+    assert PrepStepRecord(op="collapse_rare_categories", columns=["country"]).op == "collapse_rare_categories"
+    s6_rules = "\n".join(get_stage6_catalog_dict()["decision_rules"])
+    for tag in (
+        "primary_finding",
+        "secondary_finding",
+        "subgroup_finding",
+        "sensitivity_check",
+        "assumption_and_quality",
+    ):
+        assert f"Tagging tie-breaker ({tag}):" in s6_rules
 
     with pytest.raises(ValidationError, match="requires a non-empty justification"):
         AnalyticalClaim(

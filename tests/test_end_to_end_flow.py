@@ -1746,3 +1746,60 @@ def test_compare_runs_reports_partial_numeric_metric_stats(tmp_path: Path) -> No
     assert "## Stage 5 Shared Numeric Metric Variance" in res_md.output
     assert "## Stage 5 Partially Shared Numeric Metrics (>=2 Runs)" in res_md.output
     assert "| `only_two_roc` | `2/3` |" in res_md.output
+
+
+def test_compare_runs_computes_executed_methods_jaccard_independent_of_step_ids(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    specs = {
+        "em_run_1": {"sid_a": "VIFCheck", "sid_b": "HistGradientBoostingClassifier"},
+        "em_run_2": {"s5_vif_check": "VIFCheck", "s5_hist_gradient_boosting": "HistGradientBoostingClassifier"},
+    }
+    for rid, step_map in specs.items():
+        rdir = runs_dir / rid
+        rdir.mkdir(parents=True)
+        _write_json(rdir / "manifest.json", {"run_id": rid, "plan_version": 1})
+        _write_json(
+            rdir / "03_plan_v1.json",
+            {
+                "strategy_summary": "Executed methods test",
+                "steps": [
+                    {
+                        "step_id": sid,
+                        "stage_target": "stage5_execution",
+                        "description": method,
+                        "method": method,
+                        "parameters": {"random_state": 42},
+                    }
+                    for sid, method in step_map.items()
+                ],
+                "selected_methods": list(step_map.values()),
+                "split_strategy": "stratified_train_test_cv",
+            },
+        )
+        _write_json(
+            rdir / "05_execution_outputs.json",
+            {
+                "run_id": rid,
+                "status": "success",
+                "metrics_ledger": {"metrics": {}, "tables": {}},
+                "assumption_checks": [],
+                "execution_audit": {"covered_step_ids": list(step_map.keys())},
+                "artifact_files": {},
+            },
+        )
+
+    res_cmp = runner.invoke(
+        app,
+        ["compare-runs", "em_run_1", "em_run_2", "--runs-dir", str(runs_dir), "--json-out"],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.output
+    s5 = json.loads(res_cmp.output)["stage5_execution"]
+    assert s5["executed_step_ids_jaccard"] == 0.0
+    assert s5["executed_methods_jaccard"] == 1.0
+
+    res_md = runner.invoke(
+        app,
+        ["compare-runs", "em_run_1", "em_run_2", "--runs-dir", str(runs_dir)],
+    )
+    assert res_md.exit_code == 0, res_md.output
+    assert "| Stage 5 (Execution) | Executed methods Jaccard | `1.0` |" in res_md.output

@@ -75,6 +75,12 @@ Reference sheet for the `/rda` skill. Every JSON artifact submitted to `rda` use
   - `claims` (`list[AnalyticalClaim]`, **required, `min_length=1`**):
     - `claim_id`, `statement`, `claim_type` (`"primary_finding" | "secondary_finding" | "assumption_and_quality" | "sensitivity_check" | "subgroup_finding" | "other"`), `support_level` (`"strong_support" | "moderate_or_tentative" | "no_significant_effect" | "inconclusive_or_conflicting" | "refuted" | "other"`), `effect_direction` (`"positive" | "negative" | "neutral_or_none" | "not_applicable"`), `confidence_level` (`"high" | "medium" | "low"`), `evidence_keys` (`list[str]`), `cited_values` (`dict[str, Any]` — checked for numerical fidelity against Stage 5 `metrics_ledger`), `confidence_note`, `justification` (**required** if `claim_type="other"` or `support_level="other"`)
   - `limitations` (`list[str]`), `recommendations` (`list[str]`)
+- **Conclusion Tagging Tie-Breakers (`rda describe-stage --stage 6`):**
+  - `primary_finding`: best-model discrimination/fit, optimal `k`, or primary A/B outcome (`effect_direction="not_applicable"` for ROC-AUC/PR-AUC/F1/RMSE/R^2/Silhouette; signed only for directional effects).
+  - `secondary_finding`: feature-importance rankings (`not_applicable` for unsigned permutation importance) and secondary outcomes.
+  - `subgroup_finding`: subgroup rate/risk comparisons (`positive` = higher, `negative` = lower).
+  - `sensitivity_check`: outlier-exclusion, winsorization, borderline-feature ablation, alternative-scaler checks (`not_applicable`).
+  - `assumption_and_quality`: VIF, SRM, target-leakage, normality, or scale-uniformity checks (`not_applicable`).
 
 ---
 
@@ -89,12 +95,15 @@ Use **one atomic canonical method ID per entry** (run `rda describe-stage --stag
 - **Clustering & EDA:** `DescriptiveSummaryStats`, `KMeans`, `HierarchicalClustering`, `SilhouetteAnalysis`, `PCA`
 - **Custom Extension:** `other` (with `custom_methods` / `custom_method_name` + `justification`)
 
+- **Canonical `step_id` Naming (`03_plan_v{k}.json`):**
+  - Use `s4_<method_snake>` for `stage4_prep` and `s5_<method_snake>` for `stage5_execution` (e.g., `s4_deduplicate_rows`, `s4_collapse_rare_categories`, `s5_vif_check`, `s5_hist_gradient_boosting`, `s5_permutation_importance`).
+
 ### B. Stage 4 Deterministic Helpers (`rda.runtime`) & Stage 4/5 Boundary
 - **Deterministic `rda.runtime` Stage 4 Helpers (auto-log to `prepared_data/prep_steps.json`):**
   - Cleaning & exclusions: `deduplicate_rows(df, subset=None)`, `drop_columns(df, columns, op="drop_column" | "flag_leakage_exclude")`, `normalize_string_columns(df, columns, case="lower")`
   - Splitting (`random_state=42`): `stratified_train_test_split(df, target_col, test_size=0.2, random_state=42)`, `random_train_test_split(df, test_size=0.2, random_state=42)` → returns `(train_df, test_df, split_meta)`
-  - Train-only transforms (zero leakage): `fit_impute_train_test(train_df, test_df, num_cols=..., cat_cols=..., numeric_strategy="median")`, `fit_scale_train_test(train_df, test_df, num_cols, method="standard" | "robust")`, `fit_encode_onehot_train_test(train_df, test_df, cat_cols)`
-  - Custom logging (`PrepOpId`): `record_prep_step(op, columns=..., details=..., justification=...)` where `op` is `"drop_duplicates" | "drop_column" | "flag_leakage_exclude" | "normalize_strings" | "impute" | "scale_features" | "encode_categorical" | "log_or_power_transform" | "winsorize_or_clip" | "train_test_split" | "other"` (`justification` **required** if `op="other"`).
+  - Train-only transforms (zero leakage): `fit_impute_train_test(train_df, test_df, num_cols=..., cat_cols=..., numeric_strategy="median")`, `fit_scale_train_test(train_df, test_df, num_cols, method="standard" | "robust")`, `fit_collapse_rare_categories_train_test(train_df, test_df, cat_cols, top_k=15, other_label="other")`, `fit_encode_onehot_train_test(train_df, test_df, cat_cols)`
+  - Custom logging (`PrepOpId`): `record_prep_step(op, columns=..., details=..., justification=...)` where `op` is `"drop_duplicates" | "drop_column" | "flag_leakage_exclude" | "normalize_strings" | "impute" | "scale_features" | "collapse_rare_categories" | "encode_categorical" | "log_or_power_transform" | "winsorize_or_clip" | "train_test_split" | "other"` (`justification` **required** if `op="other"`).
 - **Stage 4 vs. Stage 5 Responsibility Boundary:**
   - **Stage 4 (`prep.py`):** Perform canonical record cleaning, drop `id` and `potential_leakage` columns, and split `train`/`test` **before** any parameter-fitting transform (`imputer`, `scaler`, `encoder`).
   - **Stage 5 (`analysis.py`):** Keep experimental sensitivity transforms (winsorization caps, `log1p`, top-k / IQR outlier exclusions) inside Stage 5 analysis code rather than bloating `prepared_data/` with multiple derivative columns.
@@ -103,7 +112,7 @@ Use **one atomic canonical method ID per entry** (run `rda describe-stage --stag
 - **Deterministic `rda.runtime` Stage 5 Helpers (auto-record canonical metrics + assumption checks):**
   - **Assumption logging:** `record_assumption_check(assumption_type, status="passed"|"failed"|"inconclusive", method=..., statistic=..., p_value=..., fallback_triggered=..., step_id=..., notes="", justification=...)` (`justification` **required** when `assumption_type="other"`).
   - **Hypothesis Testing:** `run_srm_check(df, group_col, ...)`, `run_binary_ab_tests(df, group_col, outcome_col, control_label, treatment_label, step_id=...)`, `run_continuous_ab_tests(df, group_col, outcome_col, control_label, treatment_label, n_boot=1000, winsor_quantile=0.99, random_state=42, step_id=...)`
-  - **Supervised & Diagnostics:** `run_vif_check(df, columns=None, threshold=10.0, step_id=...)`, `evaluate_binary_classifier(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_regressor(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `run_permutation_importance(model, X, y, scoring="roc_auc", n_repeats=10, top_k=3, random_state=42, step_id=...)`, `canonicalize_model_name(model_name)`
+  - **Supervised & Diagnostics:** `build_baseline_estimator(method_id, task="classification"|"regression", class_weight=None, random_state=42)`, `run_vif_check(df, columns=None, threshold=10.0, step_id=...)`, `evaluate_binary_classifier(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `evaluate_regressor(model, X_train, y_train, X_test, y_test, model_name, cv=5, random_state=42, step_id=...)`, `run_permutation_importance(model, X, y, scoring="roc_auc", n_repeats=10, top_k=3, random_state=42, step_id=...)`, `canonicalize_model_name(model_name)`
   - **Clustering:** `evaluate_kmeans_clustering(X, k_range=(2,3,4,5,6), n_bootstrap=10, random_state=42, step_id=...)`
 - **Canonical `<model>` Prefixes (auto-enforced by `canonicalize_model_name`):**
   - Use full canonical `snake_case` model prefixes instead of abbreviations: `logistic_regression`, `random_forest`, `gradient_boosting`, `hist_gradient_boosting`, `ridge`, `linear_regression`, `decision_tree`, `extra_trees`, `xgboost`, `lightgbm`, `catboost` (aliases like `logreg`, `rf`, `gb`, `LogisticRegression` automatically normalize to these canonical prefixes; assign `best_model_name = canonicalize_model_name(...)`).

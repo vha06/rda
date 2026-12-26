@@ -53,6 +53,11 @@ STAGE6_DECISION_RULES: list[str] = [
     "When Stage 1 sets no_causal_claim_without_experiment or observational inference_goal, use associative phrasing only and avoid causal overclaims ('causes', 'proves that').",
     "Explicitly document failed Stage 5 assumption checks, sample ratio mismatches, or dataset caveats inside limitations[].",
     "Use 'other' ONLY when no fixed Stage 6 option applies, and always provide a non-empty justification.",
+    "Tagging tie-breaker (primary_finding): Use claim_type='primary_finding' for overall best-model discrimination/fit, optimal clustering k, or primary A/B hypothesis outcome; set effect_direction='not_applicable' for non-directional metrics (ROC-AUC, PR-AUC, F1, RMSE, R^2, Silhouette) and 'positive'/'negative'/'neutral_or_none' only for signed directional effects.",
+    "Tagging tie-breaker (secondary_finding): Use claim_type='secondary_finding' for feature-importance rankings (effect_direction='not_applicable' for unsigned permutation importance; 'positive'/'negative' only for signed correlation/log-odds) and secondary outcomes.",
+    "Tagging tie-breaker (subgroup_finding): Use claim_type='subgroup_finding' for subgroup rate/risk comparisons (e.g., loan_grade A vs G, hotel type, customer segments), setting effect_direction='positive' when the focal subgroup has higher risk/outcome or 'negative' when lower.",
+    "Tagging tie-breaker (sensitivity_check): Use claim_type='sensitivity_check' with effect_direction='not_applicable' for outlier-exclusion, winsorization, borderline-feature ablation, or alternative-scaler stability checks.",
+    "Tagging tie-breaker (assumption_and_quality): Use claim_type='assumption_and_quality' with effect_direction='not_applicable' for VIF multicollinearity, SRM randomization balance, target-leakage verification, normality, or scale-uniformity checks.",
 ]
 
 OVERALL_VERDICTS: list[CatalogOption] = [
