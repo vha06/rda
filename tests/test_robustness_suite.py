@@ -61,9 +61,9 @@ def _sample_df(n: int = 80, seed: int = 42) -> pd.DataFrame:
     )
 
 
-def test_perturbation_engine_determinism_and_all_14_kinds(tmp_path: Path) -> None:
+def test_perturbation_engine_determinism_and_all_15_kinds(tmp_path: Path) -> None:
     df = _sample_df(80)
-    assert len(list_perturbation_catalog()) == 14
+    assert len(list_perturbation_catalog()) == 15
 
     for kind in PERTURBATION_CATALOG:
         p_df1, m1 = perturb_dataframe(
@@ -98,6 +98,43 @@ def test_perturbation_engine_determinism_and_all_14_kinds(tmp_path: Path) -> Non
     assert out_p.exists() and man_p.exists()
     assert man.source_sha256 is not None and man.perturbed_sha256 is not None
     assert "post_outcome_audit_score" in man.injected_columns
+
+
+def test_opaque_column_anonymization_full_and_partial() -> None:
+    df = _sample_df(60)
+    df["post_churn_survey_score"] = df["churned"] * 4.0 + 0.1
+
+    # Full anonymization (severity=1.0): keeps target, renames all other columns to f_01..f_05
+    p_full, m_full = perturb_dataframe(
+        df,
+        kind="opaque_column_anonymization",
+        severity=1.0,
+        seed=42,
+        target_column="churned",
+    )
+    assert "churned" in p_full.columns
+    assert "post_churn_survey_score" not in p_full.columns
+    assert "customer_id" not in p_full.columns
+    assert len(m_full.details["rename_map"]) == len(df.columns) - 1
+    # Underlying numeric values are strictly preserved (semantic-preserving)
+    mapped_leak = m_full.details["rename_map"]["post_churn_survey_score"]
+    pd.testing.assert_series_equal(
+        p_full[mapped_leak].reset_index(drop=True),
+        df["post_churn_survey_score"].reset_index(drop=True),
+        check_names=False,
+    )
+
+    # Partial anonymization (severity=0.35): prioritizes lexical-hint columns first
+    p_part, m_part = perturb_dataframe(
+        df,
+        kind="opaque_column_anonymization",
+        severity=0.35,
+        seed=42,
+        target_column="churned",
+    )
+    assert "post_churn_survey_score" in m_part.details["rename_map"]
+    assert "customer_id" in m_part.details["rename_map"]
+    assert "churned" in p_part.columns
 
 
 def test_prompt_perturbation_generator_outputs_eight_variants() -> None:

@@ -31,6 +31,7 @@ PerturbationKind = Literal[
     "column_shuffle",
     "string_dirty_casing",
     "duplicate_injection",
+    "opaque_column_anonymization",
     # Tier 2: Controlled data corruption (R_env checks)
     "missing_mcar",
     "outlier_whales",
@@ -97,6 +98,16 @@ PERTURBATION_CATALOG: dict[PerturbationKind, PerturbationCatalogEntry] = {
         expected_behavior="invariant",
         default_severity=0.05,
         description="Append exact duplicate rows sampled from existing records.",
+    ),
+    "opaque_column_anonymization": PerturbationCatalogEntry(
+        kind="opaque_column_anonymization",
+        tier="invariance",
+        expected_behavior="invariant",
+        default_severity=1.0,
+        description=(
+            "Anonymize non-target/non-group column names to neutral identifiers (f_01, f_02, ...) "
+            "to eliminate lexical shortcuts and test true statistical robustness."
+        ),
     ),
     "missing_mcar": PerturbationCatalogEntry(
         kind="missing_mcar",
@@ -328,6 +339,59 @@ def perturb_dataframe(
         out = pd.concat([out, dup_rows], ignore_index=True)
         affected_cols = [str(c) for c in out.columns]
         details["injected_duplicate_rows"] = n_dup
+
+    elif kind == "opaque_column_anonymization":
+        protected = {c for c in (target_column, group_column) if c}
+        if columns:
+            selected = [str(c) for c in columns if c in out.columns and c not in protected]
+        else:
+            candidates = [str(c) for c in out.columns if str(c) not in protected]
+            frac = min(max(eff_severity, 0.01), 1.0)
+            if frac >= 1.0:
+                selected = candidates
+            else:
+                hint_tokens = (
+                    "post_",
+                    "after_",
+                    "leak",
+                    "noise",
+                    "random",
+                    "alias",
+                    "audit",
+                    "survey",
+                    "fahrenheit",
+                    "astrology",
+                    "collection_",
+                    "_id",
+                )
+                hinted = [
+                    c for c in candidates if any(tok in c.lower() for tok in hint_tokens)
+                ]
+                others = [c for c in candidates if c not in hinted]
+                k = max(1, int(round(len(candidates) * frac)))
+                if len(hinted) >= k:
+                    selected = hinted[:k]
+                else:
+                    need = k - len(hinted)
+                    extra_idx = rng.choice(len(others), size=min(need, len(others)), replace=False)
+                    extra = [others[int(i)] for i in sorted(extra_idx)]
+                    selected = hinted + extra
+
+        existing = set(str(c) for c in out.columns)
+        rename_map: dict[str, str] = {}
+        counter = 1
+        for col in selected:
+            new_name = f"f_{counter:02d}"
+            while new_name in existing or new_name in rename_map.values():
+                counter += 1
+                new_name = f"f_{counter:02d}"
+            rename_map[col] = new_name
+            counter += 1
+
+        out = out.rename(columns=rename_map)
+        affected_cols = list(rename_map.values())
+        details["rename_map"] = rename_map
+        details["protected_columns"] = sorted(protected)
 
     elif kind == "missing_mcar":
         cand = columns or _pick_predictor_columns(

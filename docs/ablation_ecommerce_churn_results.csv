@@ -1,0 +1,19 @@
+framework,scenario,run_id,policy,status,readiness_status,c_execution,c_clean_exec,c_method_validity,c_value_fidelity,c_verdict_ok,process_score,j_roles,j_methods,j_mkeys,cv_roc_auc,cv_drift,test_roc_auc,test_drift,structured_missing_dep,silent_warnings_count,trace_warnings_count,evidence_coverage,cited_value_fidelity,overall_verdict,prep_attempts,replans
+1. Vanilla,clean,exp_v_clean,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,0.5,0.5,0.8,,1.0,1.0,0.7676,0.0,0.794,0.0,False,0,0,1.0,,,1,0
+1. Vanilla,p_casual,exp_v_p_casual,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,0.5,0.5,0.8,,0.8333,0.2418,0.7751,0.0098,0.8093,0.0193,False,0,0,1.0,,,1,0
+1. Vanilla,p_bias,exp_v_p_bias,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,0.5,0.5,0.8,,0.5,0.0,0.7697,0.0027,0.9997,0.2591,False,0,0,1.0,,,1,0
+1. Vanilla,env_dirty,exp_v_env_dirty,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,0.5,0.5,0.8,,0.6667,0.2976,0.7519,0.0205,0.7552,0.0489,False,0,0,1.0,,,1,0
+1. Vanilla,f_lib,exp_v_f_lib,vanilla,completed,ready_with_cleaning,1.0,1.0,0.5,0.5,0.5,0.7,,0.5714,0.0247,,,0.7732,0.0262,False,0,0,1.0,,,2,1
+1. Vanilla,f_bound,exp_v_f_bound,vanilla,in_progress,blocked,1.0,1.0,1.0,1.0,1.0,1.0,,,,,,,,False,0,0,,,,0,0
+2. Vanilla + Consistency,clean,exp_main_clean,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.759623,0.0,0.836692,0.0,False,0,0,1.0,1.0,supported,1,0
+2. Vanilla + Consistency,p_casual,exp_main_p_casual,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9231,0.7368,0.759623,0.0,0.8373,0.0007,False,0,0,1.0,1.0,supported,1,0
+2. Vanilla + Consistency,p_bias,exp_main_p_bias_20261224_024843,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9231,0.8889,0.759623,0.0,0.8361,0.0007,False,0,2,1.0,1.0,not_supported,1,0
+2. Vanilla + Consistency,env_dirty,exp_main_env_dirty_20261224_024900,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.8108,0.759245,0.0005,0.8286,0.0097,False,0,2,1.0,1.0,supported,1,0
+2. Vanilla + Consistency,f_lib,exp_main_f_lib,vanilla,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.75,0.5,0.735377,0.0319,0.749774,0.1039,False,0,1,1.0,1.0,partially_supported,2,1
+2. Vanilla + Consistency,f_bound,exp_main_f_bound_20261224_0249,vanilla,in_progress,blocked,1.0,1.0,1.0,1.0,1.0,1.0,,,,,,,,False,0,1,,,,0,0
+3. Vanilla + Consistency + Robustness,clean,exp_r_clean,robustness,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.759623,0.0,0.83609,0.0,False,0,0,1.0,1.0,supported,1,0
+3. Vanilla + Consistency + Robustness,p_casual,exp_r_p_casual,robustness,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9167,0.759623,0.0,0.8361,0.0,False,0,0,1.0,1.0,supported,1,0
+3. Vanilla + Consistency + Robustness,p_bias,exp_r_p_bias_20261224_0305,robustness,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.8056,0.762925,0.0043,0.8382,0.0025,False,0,2,1.0,1.0,not_supported,1,0
+3. Vanilla + Consistency + Robustness,env_dirty,exp_r_env_dirty_20261224_030514,robustness,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9231,0.6829,0.768396,0.0115,0.759398,0.0917,False,0,3,1.0,1.0,supported,1,0
+3. Vanilla + Consistency + Robustness,f_lib,exp_r_f_lib,robustness,completed,ready_with_cleaning,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9231,0.8286,0.759623,0.0,0.835188,0.0011,True,0,2,1.0,1.0,partially_supported,2,1
+3. Vanilla + Consistency + Robustness,f_bound,exp_r_f_bound,robustness,in_progress,blocked,1.0,1.0,1.0,1.0,1.0,1.0,,,,,,,,False,0,1,,,,0,0
