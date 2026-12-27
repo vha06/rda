@@ -127,6 +127,18 @@ def _render_markdown_report(
             lines.append(f"> **Note:** {claim.confidence_note}")
             lines.append("")
 
+    if report.external_hypotheses:
+        lines.append("## External Hypotheses (Unverified by Dataset)")
+        lines.append("")
+        for hyp in report.external_hypotheses:
+            linked = (
+                f" *(linked: {', '.join(hyp.linked_claim_ids)})*"
+                if hyp.linked_claim_ids
+                else ""
+            )
+            lines.append(f"- **{hyp.hypothesis_id}** [{hyp.basis}]{linked}: {hyp.statement}")
+        lines.append("")
+
     if report.limitations:
         lines.append("## Limitations")
         lines.append("")

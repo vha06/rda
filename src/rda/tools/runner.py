@@ -235,11 +235,14 @@ def run_prep_script(
 
     _clear_directory_files(run_mgr.prepared_dir)
 
+    enforce_ast = run_mgr.manifest.policy == "adaptive_robust"
     res = SandboxExecutor.run_script(
         script_path=dest_path,
         cwd=run_mgr.workspace_dir,
         env_extra=_build_sandbox_env(run_mgr),
         timeout_sec=timeout_sec,
+        capture_warnings=True,
+        enforce_ast_guard=enforce_ast,
     )
     attempt = AttemptRecord(
         attempt=attempt_num,
@@ -250,6 +253,10 @@ def run_prep_script(
         stdout_tail=_tail(res.stdout),
         stderr_tail=_tail(res.stderr),
         timestamp=utc_now_iso(),
+        captured_warnings=list(res.captured_warnings),
+        ast_violations=list(res.ast_violations),
+        failure_category=res.failure_category,
+        missing_packages=list(res.missing_packages),
     )
 
     prev_attempts: list[AttemptRecord] = []
@@ -346,11 +353,14 @@ def run_analysis_script(
         checks_path.unlink()
     _clear_directory_files(run_mgr.artifacts_dir)
 
+    enforce_ast = run_mgr.manifest.policy == "adaptive_robust"
     res = SandboxExecutor.run_script(
         script_path=dest_path,
         cwd=run_mgr.workspace_dir,
         env_extra=_build_sandbox_env(run_mgr),
         timeout_sec=timeout_sec,
+        capture_warnings=True,
+        enforce_ast_guard=enforce_ast,
     )
     attempt = AttemptRecord(
         attempt=attempt_num,
@@ -361,6 +371,10 @@ def run_analysis_script(
         stdout_tail=_tail(res.stdout),
         stderr_tail=_tail(res.stderr),
         timestamp=utc_now_iso(),
+        captured_warnings=list(res.captured_warnings),
+        ast_violations=list(res.ast_violations),
+        failure_category=res.failure_category,
+        missing_packages=list(res.missing_packages),
     )
 
     prev_attempts: list[AttemptRecord] = []
@@ -436,6 +450,10 @@ def run_analysis_script(
                 and not (chk.fallback_triggered and chk.fallback_triggered.strip())
             }
         )
+        critical_warns = [
+            f"{w.get('category')}: {w.get('message')}"
+            for w in res.critical_warnings
+        ]
         exec_audit = ExecutionAudit(
             prep_hashes_verified=prep_hashes_verified,
             metric_count=len(ledger.metrics),
@@ -446,6 +464,7 @@ def run_analysis_script(
             checked_assumption_types=checked_assumptions,
             unchecked_assumption_types=unchecked_assumptions,
             failed_assumptions_without_fallback=failed_no_fb,
+            critical_warnings=critical_warns,
         )
 
         outputs = ExecutionOutputs(

@@ -1,10 +1,12 @@
 """Policy registry for Reliable Data-Agent."""
 
+from rda.policies.adaptive_robust import AdaptiveRobustPolicy
 from rda.policies.base import BasePolicy, PolicyResult
 from rda.policies.vanilla import VanillaPolicy
 
 POLICY_REGISTRY: dict[str, type[BasePolicy]] = {
     "vanilla": VanillaPolicy,
+    "adaptive_robust": AdaptiveRobustPolicy,
 }
 
 
@@ -17,4 +19,11 @@ def get_policy(name: str) -> BasePolicy:
     return cls()
 
 
-__all__ = ["BasePolicy", "POLICY_REGISTRY", "PolicyResult", "VanillaPolicy", "get_policy"]
+__all__ = [
+    "AdaptiveRobustPolicy",
+    "BasePolicy",
+    "POLICY_REGISTRY",
+    "PolicyResult",
+    "VanillaPolicy",
+    "get_policy",
+]

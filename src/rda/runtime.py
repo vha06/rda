@@ -279,20 +279,89 @@ def normalize_string_columns(
     return out
 
 
+def coerce_dirty_numeric_columns(
+    df: pd.DataFrame,
+    columns: list[str],
+    missing_markers: set[str] | None = None,
+) -> pd.DataFrame:
+    """Clean currency/percent/comma-formatted numeric strings and convert markers (e.g. '..') to NaN."""
+    markers = {
+        m.lower()
+        for m in (
+            missing_markers
+            if missing_markers is not None
+            else {"..", "...", "-", "--", "—", "n/a", "na", "null", "none", "nan", ""}
+        )
+    }
+    out = df.copy()
+    applied: list[str] = []
+    null_counts: dict[str, int] = {}
+    for col in columns:
+        if col not in out.columns:
+            continue
+        raw = out[col].astype(str).str.strip()
+        is_marker = out[col].isna() | raw.str.lower().isin(markers)
+        stripped = (
+            raw.str.replace(r"^[\$€£¥\s]+|[,%\s]+$", "", regex=True)
+            .str.replace(",", "", regex=False)
+        )
+        parsed = pd.to_numeric(stripped, errors="coerce")
+        parsed = parsed.where(~is_marker, np.nan)
+        out[col] = parsed.astype(float)
+        applied.append(col)
+        null_counts[col] = int(out[col].isna().sum())
+    _maybe_record_prep_step(
+        "other",
+        columns=applied,
+        details={"post_coerce_nulls": null_counts},
+        justification="Coerce currency/formatted numeric strings and non-standard missing markers to float64 NaN.",
+    )
+    return out
+
+
+def canonical_row_order(
+    df: pd.DataFrame,
+    sort_by: list[str] | None = None,
+) -> pd.DataFrame:
+    """Order rows deterministically (invariant to row-shuffle & column-shuffle) without dropping columns."""
+    if len(df) <= 1:
+        return df.reset_index(drop=True)
+    if sort_by:
+        present = [c for c in sort_by if c in df.columns]
+        if present:
+            return df.sort_values(by=present, kind="mergesort").reset_index(drop=True)
+
+    sorted_cols = sorted(df.columns, key=str)
+    # Build a canonical string/numeric representation invariant to column permutation and dtype drift
+    hash_frame = pd.DataFrame(index=df.index)
+    for col in sorted_cols:
+        s = df[col]
+        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            hash_frame[col] = pd.to_numeric(s, errors="coerce").round(8)
+        else:
+            hash_frame[col] = s.astype(str)
+    row_hashes = pd.util.hash_pandas_object(hash_frame, index=False)
+    order = np.argsort(row_hashes.to_numpy(dtype=np.uint64), kind="mergesort")
+    return df.iloc[order].reset_index(drop=True)
+
+
 def stratified_train_test_split(
     df: pd.DataFrame,
     target_col: str,
     test_size: float = 0.2,
     random_state: int = 42,
+    canonical_sort: bool = True,
+    sort_by: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """Deterministically stratify-split dataframe into train and test before fitting transforms."""
+    """Deterministically stratify-split dataframe into train and test (invariant to row/column order)."""
     from sklearn.model_selection import train_test_split
 
+    work_df = canonical_row_order(df, sort_by=sort_by) if canonical_sort else df
     tr, te = train_test_split(
-        df,
+        work_df,
         test_size=test_size,
         random_state=random_state,
-        stratify=df[target_col],
+        stratify=work_df[target_col],
     )
     train_df = tr.reset_index(drop=True)
     test_df = te.reset_index(drop=True)
@@ -302,6 +371,7 @@ def stratified_train_test_split(
             "target_column": target_col,
             "test_size": test_size,
             "random_state": random_state,
+            "canonical_sort": canonical_sort,
             "train_rows": int(len(train_df)),
             "test_rows": int(len(test_df)),
             "class_rates_train": {
@@ -326,12 +396,15 @@ def random_train_test_split(
     df: pd.DataFrame,
     test_size: float = 0.2,
     random_state: int = 42,
+    canonical_sort: bool = True,
+    sort_by: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """Deterministically random-split dataframe into train and test before fitting transforms."""
+    """Deterministically random-split dataframe into train and test (invariant to row/column order)."""
     from sklearn.model_selection import train_test_split
 
+    work_df = canonical_row_order(df, sort_by=sort_by) if canonical_sort else df
     tr, te = train_test_split(
-        df,
+        work_df,
         test_size=test_size,
         random_state=random_state,
     )
@@ -342,6 +415,7 @@ def random_train_test_split(
             "strategy": "random_train_test_cv",
             "test_size": test_size,
             "random_state": random_state,
+            "canonical_sort": canonical_sort,
             "train_rows": int(len(train_df)),
             "test_rows": int(len(test_df)),
         }
@@ -634,7 +708,7 @@ def record_assumption_check(
     method: str,
     statistic: float | None = None,
     p_value: float | None = None,
-    fallback_triggered: str | None = None,
+    fallback_triggered: str | bool | None = None,
     step_id: str | None = None,
     notes: str = "",
     justification: str | None = None,
@@ -643,6 +717,11 @@ def record_assumption_check(
     ctx = load_run_context()
     checks_path = ctx.metrics_file.parent / "assumption_checks.json"
     checks_path.parent.mkdir(parents=True, exist_ok=True)
+    # Coerce accidental boolean False/True to avoid unnecessary Stage 5 API friction.
+    if isinstance(fallback_triggered, bool):
+        normalized_fb: str | None = "fallback_applied" if fallback_triggered else None
+    else:
+        normalized_fb = fallback_triggered
     record = AssumptionCheckResult(
         assumption_type=assumption_type,  # type: ignore[arg-type]
         status=status,
@@ -653,7 +732,7 @@ def record_assumption_check(
         p_value=to_json_safe(round(float(p_value), 6))
         if p_value is not None and not math.isnan(float(p_value))
         else None,
-        fallback_triggered=fallback_triggered,
+        fallback_triggered=normalized_fb,
         step_id=step_id,
         notes=notes,
         justification=justification,

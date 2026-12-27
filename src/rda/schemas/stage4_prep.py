@@ -99,6 +99,10 @@ class AttemptRecord(BaseModel):
     stdout_tail: str
     stderr_tail: str
     timestamp: str
+    captured_warnings: list[dict[str, Any]] = Field(default_factory=list)
+    ast_violations: list[str] = Field(default_factory=list)
+    failure_category: str | None = None
+    missing_packages: list[str] = Field(default_factory=list)
 
 
 class PrepResult(BaseModel):

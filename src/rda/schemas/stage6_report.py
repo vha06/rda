@@ -43,6 +43,17 @@ class AnalyticalClaim(BaseModel):
         return self
 
 
+class ExternalHypothesis(BaseModel):
+    """Domain or causal hypothesis NOT verified by the dataset (separated from observed claims)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hypothesis_id: str
+    statement: str
+    basis: str = "external_domain_knowledge_unverified_by_table"
+    linked_claim_ids: list[str] = Field(default_factory=list)
+
+
 class FinalReport(BaseModel):
     """Stage 6 structured report artifact with automated evidence audit."""
 
@@ -55,6 +66,7 @@ class FinalReport(BaseModel):
     executive_summary: str
     methodology_summary: str
     claims: list[AnalyticalClaim] = Field(min_length=1)
+    external_hypotheses: list[ExternalHypothesis] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
     evidence_audit: dict[str, Any] = Field(default_factory=dict)

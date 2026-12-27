@@ -51,6 +51,8 @@ class RunManifest(BaseModel):
     plan_approval_note: str | None = None
     replan_count: int = 0
     max_replans: int = 2
+    task_version: int = 1
+    task_backtrack_count: int = 0
     prep_attempts: int = 0
     analysis_attempts: int = 0
-    status: Literal["in_progress", "completed", "failed"] = "in_progress"
+    status: Literal["in_progress", "completed", "failed", "abstained"] = "in_progress"

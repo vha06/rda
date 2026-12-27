@@ -209,13 +209,29 @@ class RunManager:
         self.manifest.current_stage = stage
         self.save_manifest()
 
-    def invalidate_downstream_from_replan(self) -> None:
-        """Reset Stage 4-6 completion markers when moving back to Stage 3 via replan."""
-        for stage in ("stage4_prep", "stage5_execution", "stage6_report"):
+    def invalidate_from_stage(
+        self,
+        target_stage: StageName,
+        invalidate_self: bool = False,
+    ) -> list[StageName]:
+        """Invalidate downstream stages using DependencyGraph when backtracking to target_stage."""
+        from rda.robustness.recovery.dependency_graph import DependencyGraph
+
+        to_invalidate = DependencyGraph.downstream_stages(
+            target_stage, include_self=invalidate_self
+        )
+        for stage in to_invalidate:
             if stage in self.manifest.completed_stages:
                 self.manifest.completed_stages.remove(stage)
-        self.manifest.current_stage = "stage3_plan"
+        self.manifest.current_stage = target_stage
+        if self.manifest.status == "completed":
+            self.manifest.status = "in_progress"
         self.save_manifest()
+        return to_invalidate
+
+    def invalidate_downstream_from_replan(self) -> None:
+        """Reset Stage 4-6 completion markers when moving back to Stage 3 via replan."""
+        self.invalidate_from_stage("stage3_plan", invalidate_self=False)
 
     def latest_plan_filename(self) -> str | None:
         if self.manifest.plan_version <= 0:
