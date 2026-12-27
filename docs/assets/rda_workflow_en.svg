@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 412" width="1160" height="412" role="img" aria-labelledby="title-en">
+  <title id="title-en">Reliable Data-Agent (RDA) 6-Stage Workflow Block Diagram</title>
+  <defs>
+    <marker id="arr-navy" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f2942"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0e7490"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b"/>
+    </marker>
+    <filter id="card-shadow" x="-6%" y="-10%" width="112%" height="126%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f2942" flood-opacity="0.06"/>
+    </filter>
+    <clipPath id="clip-s1"><rect x="200" y="26" width="180" height="92" rx="10"/></clipPath>
+    <clipPath id="clip-s2"><rect x="406" y="26" width="180" height="92" rx="10"/></clipPath>
+    <clipPath id="clip-s3"><rect x="612" y="26" width="180" height="92" rx="10"/></clipPath>
+    <clipPath id="clip-s4"><rect x="612" y="246" width="180" height="92" rx="10"/></clipPath>
+    <clipPath id="clip-s5"><rect x="406" y="246" width="180" height="92" rx="10"/></clipPath>
+    <clipPath id="clip-s6"><rect x="200" y="246" width="180" height="92" rx="10"/></clipPath>
+  </defs>
+
+  <!-- Crisp white rounded backdrop for Light & Dark GitHub themes -->
+  <rect x="0" y="0" width="1160" height="412" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- ================= CONNECTORS ================= -->
+  <!-- Row 1 left-to-right -->
+  <line x1="174" y1="72" x2="198" y2="72" stroke="#0f2942" stroke-width="1.6" marker-end="url(#arr-navy)"/>
+  <line x1="380" y1="72" x2="404" y2="72" stroke="#0f2942" stroke-width="1.6" marker-end="url(#arr-navy)"/>
+  <line x1="586" y1="72" x2="610" y2="72" stroke="#0f2942" stroke-width="1.6" marker-end="url(#arr-navy)"/>
+  <line x1="792" y1="72" x2="846" y2="72" stroke="#0e7490" stroke-width="1.75" marker-end="url(#arr-teal)"/>
+
+  <!-- Gate "Yes" down to Approve, then to junction dot -->
+  <line x1="928" y1="118" x2="928" y2="150" stroke="#0e7490" stroke-width="1.75" marker-end="url(#arr-teal)"/>
+  <line x1="928" y1="216" x2="928" y2="292" stroke="#0e7490" stroke-width="1.75"/>
+
+  <!-- Gate "autonomous" bypass route -->
+  <path d="M 1008 72 L 1108 72 L 1108 292 L 794 292" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <line x1="928" y1="292" x2="794" y2="292" stroke="#0e7490" stroke-width="1.75" marker-end="url(#arr-teal)"/>
+  <circle cx="928" cy="292" r="3.5" fill="#0e7490"/>
+
+  <!-- Row 2 right-to-left -->
+  <line x1="612" y1="292" x2="588" y2="292" stroke="#0f2942" stroke-width="1.6" marker-end="url(#arr-navy)"/>
+  <line x1="406" y1="292" x2="382" y2="292" stroke="#0f2942" stroke-width="1.6" marker-end="url(#arr-navy)"/>
+  <line x1="200" y1="292" x2="176" y2="292" stroke="#0e7490" stroke-width="1.75" marker-end="url(#arr-teal)"/>
+
+  <!-- Bounded Re-plan dashed path (S5 -> pill -> S3) -->
+  <line x1="496" y1="246" x2="496" y2="196" stroke="#0e7490" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="702" y1="162" x2="702" y2="120" stroke="#0e7490" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arr-teal)"/>
+
+  <!-- Local Code Retry dashed arrows (pill -> S5 & S4) -->
+  <line x1="496" y1="360" x2="496" y2="340" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+  <line x1="702" y1="360" x2="702" y2="340" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+
+  <!-- Branch labels -->
+  <text x="940" y="139" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#0e7490">Yes</text>
+  <text x="1058" y="62" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="11.5" font-weight="600" fill="#475569">autonomous</text>
+
+  <!-- ================= ROW 1 NODES ================= -->
+  <!-- STAGE 0 -->
+  <g filter="url(#card-shadow)">
+    <rect x="24" y="26" width="150" height="92" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.4"/>
+    <text x="99" y="54" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 0</text>
+    <text x="99" y="76" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Data Ingestion</text>
+    <text x="99" y="98" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" fill="#64748b">CSV/Parquet · SHA-256</text>
+  </g>
+
+  <!-- STAGE 1 -->
+  <g filter="url(#card-shadow)">
+    <rect x="200" y="26" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="200" y="26" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s1)"/>
+    <text x="290" y="55" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 1</text>
+    <text x="290" y="77" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Task Formulation</text>
+    <text x="290" y="98" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Catalog v1.0 · Column Roles</text>
+  </g>
+
+  <!-- STAGE 2 -->
+  <g filter="url(#card-shadow)">
+    <rect x="406" y="26" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="406" y="26" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s2)"/>
+    <text x="496" y="55" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 2</text>
+    <text x="496" y="77" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Data Profiling</text>
+    <text x="496" y="98" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Task-Aware · Sandbox</text>
+  </g>
+
+  <!-- STAGE 3 -->
+  <g filter="url(#card-shadow)">
+    <rect x="612" y="26" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="612" y="26" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s3)"/>
+    <text x="702" y="55" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 3</text>
+    <text x="702" y="77" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Analytical Planning</text>
+    <text x="702" y="98" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Catalog v1.1 · Acyclic DAG</text>
+  </g>
+
+  <!-- Decision Diamond -->
+  <g filter="url(#card-shadow)">
+    <polygon points="928,26 1008,72 928,118 848,72" fill="#ecfeff" stroke="#0e7490" stroke-width="1.7"/>
+    <text x="928" y="68" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="11.5" font-weight="600" fill="#0e7490">interactive</text>
+    <text x="928" y="85" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0f2942">mode?</text>
+  </g>
+
+  <!-- ================= MIDDLE NODES ================= -->
+  <!-- Bounded Re-plan Pill -->
+  <rect x="428" y="162" width="340" height="34" rx="17" fill="#f0fdfa" stroke="#0e7490" stroke-width="1.25"/>
+  <text x="598" y="183.5" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.8" font-weight="600" fill="#0f2942">Bounded Re-plan · violated assumption (rda replan)</text>
+
+  <!-- Approve Plan Dashed Box -->
+  <g filter="url(#card-shadow)">
+    <rect x="844" y="152" width="168" height="64" rx="8" fill="#ffffff" stroke="#0e7490" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="928" y="180" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="700" fill="#0f2942">Approve Plan</text>
+    <text x="928" y="199" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490">rda approve-plan</text>
+  </g>
+
+  <!-- ================= ROW 2 NODES ================= -->
+  <!-- OUTPUT -->
+  <g filter="url(#card-shadow)">
+    <rect x="24" y="246" width="150" height="92" rx="10" fill="#ecfeff" stroke="#0e7490" stroke-width="1.8"/>
+    <text x="99" y="274" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="700" fill="#0e7490" letter-spacing="0.06em">OUTPUT</text>
+    <text x="99" y="296" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Final Report</text>
+    <text x="99" y="318" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" fill="#334155">Report · Ledger</text>
+  </g>
+
+  <!-- STAGE 6 -->
+  <g filter="url(#card-shadow)">
+    <rect x="200" y="246" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="200" y="246" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s6)"/>
+    <text x="290" y="275" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 6</text>
+    <text x="290" y="297" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13.8" font-weight="700" fill="#0f2942">Insight Synthesis &amp; Audit</text>
+    <text x="290" y="318" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Catalog v1.0 · Value Fidelity</text>
+  </g>
+
+  <!-- STAGE 5 -->
+  <g filter="url(#card-shadow)">
+    <rect x="406" y="246" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="406" y="246" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s5)"/>
+    <text x="496" y="275" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 5</text>
+    <text x="496" y="297" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13.8" font-weight="700" fill="#0f2942">Core Execution &amp; Mining</text>
+    <text x="496" y="318" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Hash Verified · Audit</text>
+  </g>
+
+  <!-- STAGE 4 -->
+  <g filter="url(#card-shadow)">
+    <rect x="612" y="246" width="180" height="92" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <rect x="612" y="246" width="180" height="6" fill="#0f2942" clip-path="url(#clip-s4)"/>
+    <text x="702" y="275" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="10.5" font-weight="600" fill="#475569" letter-spacing="0.06em">STAGE 4</text>
+    <text x="702" y="297" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14.5" font-weight="700" fill="#0f2942">Data Preparation</text>
+    <text x="702" y="318" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11.5" font-style="italic" fill="#64748b">Leak-Free · PrepAudit</text>
+  </g>
+
+  <!-- Local Code Retry Pill -->
+  <rect x="428" y="360" width="340" height="32" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="598" y="380.5" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12" font-weight="500" fill="#475569">↻ Local Code Retry · syntax / API errors</text>
+</svg>

@@ -2,58 +2,84 @@
 
 # Reliable Data-Agent (`rda`)
 
-**Khung quy trình 6 giai đoạn (+ Giai đoạn 0 nạp dữ liệu tất định), bộ công cụ CLI chạy sandbox và môi trường thực nghiệm cho Phân tích & Khai phá Dữ liệu dạng bảng đáng tin cậy cùng AI Agent.**
+[![Python >=3.10](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f.svg)](LICENSE)
+[![Agent Skill: /rda](https://img.shields.io/badge/Agent%20Skill-%2Frda-0e7490)](.agents/skills/reliable-data-agent/SKILL.md)
+[![Process-Level Reliability](https://img.shields.io/badge/Focus-Process--Level%20Reliability-0f2942)](#tại-sao-cần-rda)
+
+**Khung quy trình 6 giai đoạn (+ Giai đoạn 0 nạp dữ liệu tất định), bộ công cụ CLI chạy sandbox và Agent Skill (`/rda`) cho Phân tích & Khai phá Dữ liệu dạng bảng đáng tin cậy cùng AI Agent.**
 
 `rda` tách bạch rõ **phần suy luận tự chủ của Agent** (hiểu tác vụ, lập kế hoạch DAG, viết mã xử lý/phân tích, tổng hợp nhận định) khỏi **bộ công cụ tất định** (trích xuất lược đồ thật, profiling, kiểm soát chuyển giai đoạn, chạy mã trong sandbox cô lập, băm SHA-256 lưu vết nguồn gốc và so sánh độ nhất quán đa lượt chạy).
+
+### Mục lục
+- [Tại sao cần RDA?](#tại-sao-cần-rda)
+- [Cách hoạt động](#cách-hoạt-động)
+- [Giai đoạn & Ý nghĩa](#giai-đoạn--ý-nghĩa)
+- [Hướng dẫn cài đặt](#hướng-dẫn-cài-đặt)
+- [Cách sử dụng cùng AI Agent](#cách-sử-dụng-cùng-ai-agent)
+- [Danh sách 14 lệnh CLI `rda`](#danh-sách-14-lệnh-cli-rda)
+- [Thực nghiệm Đối chứng](#thực-nghiệm-đối-chứng)
+- [Cấu trúc dự án](#cấu-trúc-dự-án)
+- [Phạm vi, Hạn chế & Hướng phát triển](#phạm-vi-hạn-chế--hướng-phát-triển)
+- [Đóng góp & Phản hồi](#đóng-góp--phản-hồi)
+- [Tác giả, Giấy phép & Trích dẫn](#tác-giả-giấy-phép--trích-dẫn)
+- [Tài liệu tham khảo](#tài-liệu-tham-khảo)
+
+---
+
+## Tại sao cần RDA?
+
+- **Thách thức của Tác tử Dữ liệu tự chủ:** Các AI Agent dựa trên LLM có thể phân rã tác vụ, gọi công cụ và thực thi mã ở mức tự chủ L2–L3 (*Zhu et al., 2025*). Tuy nhiên, dữ liệu thực tế thường được thu thập cho vận hành chứ chưa sẵn sàng cho AI (*Data Readiness*: định dạng lẫn lộn, ngữ nghĩa ngầm, trùng lặp, bẫy rò rỉ hậu kiểm).
+- **Sai lệch tích lũy khi chạy tự do:** Khi không có khung quy trình, mỗi quyết định trung gian (chọn biến, chia tập, xử lý dữ liệu, chọn mô hình) đều có thể dao động mạnh qua các lần chạy — dẫn tới kết luận nghe có vẻ hợp lý nhưng **khác nhau giữa các lần thực thi**, **thiếu hậu thuẫn số liệu** và **khó truy vết**.
+- **Tiếp cận của RDA — Độ tin cậy cấp quy trình (*Process-Level Reliability*):** Thay vì chỉ kiểm tra báo cáo ở bước cuối, `rda` thiết kế cơ chế kiểm soát, xác minh và lưu vết ngay trong 6 giai đoạn phân tích, bám theo 4 chiều Độ tin cậy Tác tử (*Rabanser et al., 2026*: **Tính nhất quán**, **Độ bền vững**, mở rộng sang **Khả năng dự đoán** & **Tính an toàn**) cùng hai trụ cột nền tảng cho phân tích dữ liệu: **Tính bám sát bằng chứng (*Groundedness*)** và **Khả năng truy vết (*Traceability*)**.
 
 ---
 
 ## Cách hoạt động
 
-```text
-[User Query + Tabular Dataset]
-       │
-       ▼
-(0) Deterministic Ingestion  ──► 00_raw_schema.json (tên cột thật, dtype, dòng mẫu, sha256)
-       │
-       ▼
-(1) Task Formulation         ──► 01_task_spec.json (loại bài toán, biến mục tiêu, cột đã xác minh)
-       │
-       ▼
-(2) Data Profiling           ──► 02_data_profile.json (+ 02_deterministic_profile.json)
-       │
-       ▼
-(3) Analytical Planning      ──► 03_plan_v{k}.json (DAG không chu trình, giả định, split_strategy)
-       │         ▲                 └─► [Interactive Gate: `rda approve-plan` chốt với người dùng]
-       ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, giới hạn bởi max_replans)
-(4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
-       │                         (local code retry tách biệt khỏi replan)
-       ▼
-(5) Core Execution & Mining  ──► 05_execution_outputs.json + workspace/metrics_ledger.json
-       │                         (local code retry tách biệt khỏi replan)
-       ▼
-(6) Insight Synthesis        ──► 06_final_report.json + 06_final_report.md (kèm evidence_audit)
-```
+![Sơ đồ khối quy trình 6 giai đoạn của RDA](docs/assets/rda_workflow_vi.svg)
+
+### Đầu vào & Đầu ra từng giai đoạn
+
+- **`Stage 0` (Nạp dữ liệu):** Dữ liệu bảng thô (`CSV`/`Parquet`) + yêu cầu người dùng → `00_raw_schema.json` (tên cột thật, `dtype`, 5 dòng mẫu, `SHA-256`).
+- **`Stage 1` (Định hình tác vụ):** `00_raw_schema.json` + câu hỏi → `01_task_spec.json` (`task_type`, biến mục tiêu, phân hoạch đủ vai trò cột).
+- **`Stage 2` (Khảo sát dữ liệu):** Dữ liệu thô + `01_task_spec.json` → `02_deterministic_profile.json` và `02_data_profile.json` (bất thường, ngữ nghĩa, `readiness_status`).
+- **`Stage 3` (Lập kế hoạch):** `01_task_spec.json` + `02_data_profile.json` → `03_plan_v{k}.json` (DAG không chu trình, phương pháp, giả định, `split_strategy`); có thể lặp lại qua `03_replan_trigger_v{k}.json` khi `rda replan`.
+- **`Stage 4` (Tiền xử lý):** Dữ liệu thô + `03_plan_v{k}.json` (đã duyệt ở `interactive`) → `04_prep_result.json` + `workspace/prepared_data/` (`train`/`test`/`split_meta`, `PrepAudit`, `SHA-256`).
+- **`Stage 5` (Thực thi & Khai phá):** `workspace/prepared_data/` + `03_plan_v{k}.json` → `05_execution_outputs.json` + `workspace/metrics_ledger.json` (`assumption_checks`, `ExecutionAudit`, bảng/biểu đồ).
+- **`Stage 6` (Tổng hợp & Kiểm toán):** `05_execution_outputs.json` + `metrics_ledger.json` → `06_final_report.json` + `06_final_report.md` (kèm `evidence_audit` & `cited_value_fidelity_rate`).
 
 ### Các cơ chế bảo vệ cốt lõi
 - **`StageGatekeeper`**: Chặn nhảy cóc giai đoạn, xác minh cột được nêu đều tồn tại trong dữ liệu thật, kiểm tra `AnalysisPlan` là DAG không chu trình, khóa duyệt kế hoạch với người dùng ở chế độ `interactive` và giới hạn cứng `max_replans`.
 - **`SandboxExecutor`**: Chạy script tiền xử lý và phân tích do Agent viết trong tiến trình tách biệt với cấu hình UTF-8 và timeout.
 - **`RunManager` & `trace.jsonl`**: Lưu toàn bộ hiện vật từng giai đoạn, bản chụp script, mã băm SHA-256 và lịch sử các lần chạy vào `runs/<run_id>/`.
-- **Lớp chính sách cắm/rút (`PolicyHooks`)**: Hiện có `VanillaPolicy` (nền Phase 1) và các điểm móc kiểm tra (`validate_stage1`–`validate_stage6`) sẵn sàng cho các chính sách độ tin cậy ở Phase 2+.
+- **Lớp chính sách cắm/rút (`PolicyHooks`)**: Kiểm tra tính nhất quán xuyên suốt các giai đoạn (`validate_stage1`–`validate_stage6`) và cho phép cắm thêm các chính sách độ tin cậy tùy biến khi mở rộng hệ thống.
 
 ---
 
-## Chi tiết từng Giai đoạn & Ý nghĩa
+## Giai đoạn & Ý nghĩa
 
-Mỗi giai đoạn trong `rda` phân tách rõ **phần Agent tự chủ suy luận** khỏi **phần công cụ kiểm định và khóa vết tất định**, nhằm xử lý trực tiếp một dạng lỗi hoặc nguồn dao động đặc thù trong phân tích dữ liệu tự động:
+Mỗi giai đoạn tách bạch **phần Agent suy luận** khỏi **phần công cụ kiểm định và khóa vết tất định**, để xử lý từng nguồn dao động và lỗi đặc thù trong phân tích dữ liệu tự động:
 
-### Stage 0 — Nạp dữ liệu tất định (`rda init-run`)
-- **Công việc thực hiện:** Tạo thư mục cô lập `runs/<run_id>/`, sao chép nguyên bản tập dữ liệu gốc, tính mã băm `SHA-256`, và trích xuất tất định tên cột thật, kiểu dữ liệu (`dtype`), số lượng null/unique cùng 5 dòng mẫu vào `00_raw_schema.json`.
-- **Ý nghĩa:** Bảo vệ tính bất biến của dữ liệu nguồn và buộc Agent neo chặt nhận thức vào đúng tên cột/kiểu dữ liệu thật ngay từ đầu, tránh bịa tên biến hoặc đoán sai cấu trúc bảng.
+### `Stage 0` — Nạp dữ liệu tất định
 
-### Stage 1 — Định hình tác vụ (`rda describe-stage --stage 1` → `rda submit-task-spec`)
-- **Công việc thực hiện:** Dựa trên **Danh mục bán mở có phiên bản (`v1.0`)**, Agent chọn `task_type` chuẩn (kèm quy tắc ưu tiên và `secondary_tasks`), `inference_goal`, `required_deliverables`, `methodological_constraints`, và phân vai phủ kín **toàn bộ** các cột trong `column_roles` (`primary_outcome`, `secondary_outcome`, `treatment_or_group`, `predictor_or_covariate`, `identifier`, `time_index`, `excluded_or_suspected_leakage`, hoặc `other`). Khi gặp bài toán/dữ liệu lạ, Agent vẫn có lối thoát `other` kèm giải trình bắt buộc (`CATALOG_EXTENSION_USED`). `StageGatekeeper` xác minh mọi cột tồn tại và phân hoạch không bỏ sót/trùng lặp.
-- **Ý nghĩa:** Triệt tiêu dao động định hình phạm vi và phân vai biến giữa các lần chạy mà vẫn không bó cứng Agent khi gặp dữ liệu mới lạ.
+**Lệnh:** `rda init-run`
+
+- Tạo thư mục cô lập `runs/<run_id>/`, sao chép nguyên bản dữ liệu nguồn và tính mã băm `SHA-256`.
+- Trích xuất tất định tên cột thật, `dtype`, null/unique cùng 5 dòng mẫu vào `00_raw_schema.json`.
+
+> **Ý nghĩa:** Giữ bất biến dữ liệu nguồn và buộc Agent neo chặt vào đúng lược đồ thật ngay từ đầu, tránh bịa tên biến.
+
+---
+
+### `Stage 1` — Định hình tác vụ
+
+**Lệnh:** `rda describe-stage --stage 1` → `rda submit-task-spec`
+
+- Theo **Danh mục bán mở (`v1.0`)**, Agent chọn `task_type`, `inference_goal`, `required_deliverables`, `methodological_constraints` và phân vai phủ kín **mọi cột** trong `column_roles` (vẫn giữ lối thoát `other` kèm giải trình).
+- `StageGatekeeper` xác minh mọi cột đều tồn tại và phân hoạch không sót/trùng lặp.
+
+> **Ý nghĩa:** Triệt tiêu dao động phạm vi và vai trò biến giữa các lần chạy mà vẫn không bó cứng dữ liệu lạ.
 
 <details>
 <summary><strong>Xem chi tiết 5 danh mục lựa chọn Stage 1 (Catalog v1.0 &amp; quy tắc ưu tiên)</strong></summary>
@@ -133,23 +159,27 @@ Mỗi giai đoạn trong `rda` phân tách rõ **phần Agent tự chủ suy lu�
 
 </details>
 
-### Stage 2 — Khảo sát & Lập hồ sơ dữ liệu (`rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
-- **Công việc thực hiện:**
-  1. Agent gọi `rda describe-stage --stage 2` (hoặc `--json-out`) để đọc **Danh mục bán mở Giai đoạn 2 (`v1.0`)**.
-  2. Ở chế độ chuẩn, `rda profile-data` chạy profiler tất định **gắn ngữ cảnh `TaskSpec` từ GĐ1** để sinh `02_deterministic_profile.json` (thống kê mô tả gồm cả `zero_rate`, tương quan cao, cân bằng lớp mục tiêu & cân bằng nhóm kèm kiểm định SRM chi-square, cùng cảnh báo tự động như `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `ZERO_INFLATION`, `SUSPECTED_LEAKAGE_CORRELATION`, `HIGH_MULTICOLLINEARITY`, `SCALE_DISPARITY`, `CLASS_IMBALANCE`, `GROUP_IMBALANCE_SRM`). Ngoài ra vẫn hỗ trợ `rda exec-inspect` cho kiểm tra định dạng tùy chỉnh hoặc chạy đối chứng baseline.
-  3. Agent gắn vai trò ngữ nghĩa cho từng cột (`semantic_annotations`), ghi danh sách bất thường chuẩn hóa `structured_anomalies` (kèm `recommended_action`) và chốt `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) vào `02_data_profile.json`. Mọi lựa chọn `"other"` bắt buộc có `justification` và được đánh dấu `CATALOG_EXTENSION_USED`; `StageGatekeeper` cảnh báo nếu vai trò bị lệch giữa GĐ1–GĐ2 và **chặn cứng sang GĐ3** khi `readiness_status == "blocked"`.
-- **Ý nghĩa:** Dữ liệu thực tế luôn ẩn chứa nhiều bẫy ngầm (ID dạng số, chuỗi bẩn hoa/thường, biến 0-inflated, rò rỉ hậu kiểm, chênh lệch thang đo hay lệch tỷ lệ mẫu SRM). Gắn kiểm tra tất định theo ngữ cảnh với danh mục bất thường–hành động chuẩn giúp phát hiện sớm mà vẫn mở lối cho ngoại lệ có giải trình.
+---
+
+### `Stage 2` — Khảo sát & Lập hồ sơ dữ liệu
+
+**Lệnh:** `rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`
+
+- Chạy `rda profile-data` gắn ngữ cảnh `TaskSpec` để phát hiện tự động các bẫy dữ liệu (thiếu, trùng, chuỗi bẩn, `zero_inflation`, rò rỉ hậu kiểm, đa cộng tuyến, lệch thang đo, SRM); hỗ trợ thêm sandbox `rda exec-inspect` (`hybrid` / `ad_hoc_sandbox`).
+- Agent gắn nhãn ngữ nghĩa, bất thường và hành động theo **Danh mục bán mở (`v1.0`)**, chốt `readiness_status` (`blocked` sẽ chặn cứng sang Stage 3).
+
+> **Ý nghĩa:** Phát hiện sớm các bẫy ngầm trong dữ liệu thật theo cùng một thước đo, đồng thời vẫn mở lối kiểm tra tùy biến có giải trình.
 
 <details>
 <summary><strong>Cơ chế Sandbox ở Stage 2 (<code>rda exec-inspect</code>) — Vai trò, 3 chế độ & Cách chạy thử</strong></summary>
 
 Ở Stage 2, bước "khám dữ liệu" có thể thực hiện theo **3 chế độ (`profiling_mode`)**:
 
-| Chế độ (`profiling_mode`) | Lệnh CLI sử dụng | Khi nào nên dùng | Vai trò trong nghiên cứu RDA |
+| Chế độ (`profiling_mode`) | Lệnh CLI sử dụng | Khi nào nên dùng | Lợi ích khi sử dụng |
 | :--- | :--- | :--- | :--- |
-| `standardized_tool` (Mặc định) | `rda profile-data` | Hầu hết các tác vụ chuẩn: dùng profiler tất định gắn `TaskSpec` để không bỏ sót bẫy cơ bản. | **Nhóm chuẩn hóa RDA:** đảm bảo tính tất định 100% ở bước lấy bằng chứng dữ liệu giữa các lần chạy. |
-| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | Cần kiểm tra thêm bẫy nghiệp vụ đặc thù mà profiler cố định chưa phủ hết (vd. giá trị vô lý, trộn định dạng ngày, mâu thuẫn chéo giữa 2 cột). | **Lối mở an toàn:** giữ khung bằng chứng chuẩn nhưng không trói tay Agent trước dữ liệu lạ. |
-| `ad_hoc_sandbox` | Chỉ `rda exec-inspect` | Khi chạy thực nghiệm đối chứng (ablation), không dùng profiler có sẵn mà để Agent tự viết code EDA. | **Nhóm đối chứng Baseline:** đo mức dao động tự nhiên của Agent khi tự khám phá dữ liệu không có công cụ chuẩn. |
+| `standardized_tool` (Mặc định) | `rda profile-data` | Hầu hết các tác vụ chuẩn: dùng profiler tất định gắn `TaskSpec` để không bỏ sót bẫy cơ bản. | Đảm bảo bằng chứng dữ liệu nhất quán 100% giữa các lần chạy. |
+| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | Cần kiểm tra thêm bẫy nghiệp vụ đặc thù mà profiler cố định chưa phủ hết (vd. giá trị vô lý, trộn định dạng ngày, mâu thuẫn chéo giữa 2 cột). | Giữ khung kiểm tra chuẩn đồng thời linh hoạt trước dữ liệu đặc thù. |
+| `ad_hoc_sandbox` | Chỉ `rda exec-inspect` | Khi người dùng muốn Agent tự viết hoàn toàn script khám phá dữ liệu riêng trong sandbox cô lập. | Tự do kiểm tra tùy biến mà vẫn giữ lưu vết SHA-256 và giới hạn thời gian. |
 
 **Sandbox (`SandboxExecutor`) làm gì khi chạy `rda exec-inspect`?**
 1. **Cô lập tiến trình & giới hạn thời gian:** Chạy script Python trong subprocess riêng (`cwd = runs/<run_id>/workspace`), ép UTF-8 và áp dụng timeout mặc định `120s` (tùy chỉnh qua `--timeout`).
@@ -246,14 +276,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 3 — Lập kế hoạch phân tích & Cổng duyệt (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
-- **Công việc thực hiện:**
-  1. Agent chạy `rda describe-stage --stage 3 --run <run_id>` (hoặc `--task-type <type>`) để đọc **Danh mục bán mở Giai đoạn 3 (`v1.1`)** đã được tự động lọc gọn theo đúng loại bài toán của Stage 1 cùng **Playbook ghép mặc định**.
-  2. Agent phân rã bài toán thành đồ thị thực thi không chu trình **DAG** (`03_plan_v{k}.json`), gồm các bước (`stage4_prep` / `stage5_execution`), `preprocessing_ops` ánh xạ từ Stage 2, danh sách phương pháp nguyên tử (`selected_methods`), `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + phương án dự phòng), `split_strategy` (+ `split_details`), và `random_state` cố định. Mọi lựa chọn `"other"` đều bắt buộc giải trình/`custom_*`.
-  3. `StageGatekeeper` chặn lỗi phụ thuộc ngược giai đoạn (`stage4_prep` phụ thuộc `stage5_execution`), và `VanillaPolicy` kiểm tra chéo với Stage 1 & Stage 2 (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
-  - **Cổng tương tác (`--mode interactive`, mặc định):** Agent dừng tại đây để trình bày tóm tắt `TaskSpec`, `DataProfile` và `AnalysisPlan` cho người dùng; `StageGatekeeper` khóa cứng Stage 4 cho đến khi có `rda approve-plan`.
-  - **Chế độ tự chủ (`--mode autonomous`):** Tự động đi tiếp để phục vụ chạy lặp đo độ nhất quán (`pass^k`).
-- **Ý nghĩa:** Đây là điểm phát sinh dao động phương pháp lớn nhất. Kết hợp danh mục phương pháp nguyên tử được lọc theo ngữ cảnh, đối soát tự động với Stage 1–2 và cổng duyệt với người dùng giúp giảm mạnh độ lệch giữa các lần chạy mà vẫn giữ lối mở `other` có kiểm soát.
+---
+
+### `Stage 3` — Lập kế hoạch phân tích & Cổng duyệt
+
+**Lệnh:** `rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`
+
+- Theo **Danh mục bán mở (`v1.1`)** đã lọc theo `task_type` và **Playbook**, Agent lập **DAG không chu trình** (`03_plan_v{k}.json`) gồm bước Stage 4/5, `preprocessing_ops`, phương pháp nguyên tử, thước đo, giả định + dự phòng, `split_strategy` và `random_state` cố định.
+- Ở `--mode interactive`, luồng dừng chờ người dùng duyệt qua `rda approve-plan`; ở `--mode autonomous`, hệ thống tự động chạy xuyên suốt không cần dừng duyệt.
+
+> **Ý nghĩa:** Kiểm soát điểm phát sinh dao động phương pháp lớn nhất bằng danh mục chuẩn, kiểm tra chéo Stage 1–2 và cổng duyệt con người trước khi thực thi.
 
 <details>
 <summary><strong>Tham chiếu Danh mục Bán mở Stage 3 (v1.1) — Bấm để mở rộng Playbook & 4 danh mục</strong></summary>
@@ -366,9 +398,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 4 — Tiền xử lý & Chuẩn bị dữ liệu (`rda exec-prep`)
-- **Công việc thực hiện:** Agent viết `prep.py` (ưu tiên dùng các hàm chuẩn tất định chống rò rỉ trong `rda.runtime` như `deduplicate_rows`, `drop_columns`, `normalize_string_columns`, `stratified_train_test_split`, `fit_impute_train_test`, `fit_scale_train_test`, `fit_encode_onehot_train_test`, hoặc tự viết logic đặc thù kèm `record_prep_step`) và thực thi trong `SandboxExecutor`. Trước mỗi lần chạy, `prepared_data/` được làm sạch; khi chạy xong, `rda` tự tính `PrepDiffSummary` (biến động dòng/cột, `output_columns`, SHA-256 file dữ liệu), `SplitInfo`, `prep_steps`, và thực hiện kiểm toán tự động **`PrepAudit`** (`LEAKAGE_COLUMN_REMAINING`, `ID_COLUMN_REMAINING`, `DUPLICATES_REMAINING`, `TRAIN_TEST_SCHEMA_MISMATCH`, `TRAIN_TEST_OVERLAP`, `SPLIT_SEED_MISSING`, `STAGE3_PREP_OP_UNEXECUTED`) lưu vào `04_prep_result.json`.
-- **Ý nghĩa:** Thu hẹp khoảng trống *lệch giữa kế hoạch Stage 3 và code Stage 4 (Plan–Execution Drift)*: các hàm chuẩn hóa giúp nhiều lần chạy ra cùng một dữ liệu sạch bit-for-bit, kỷ luật chỉ `fit` trên `train` chặn rò rỉ dữ liệu, và `PrepAudit` phát hiện tự động nếu còn sót cột ID/leakage hay trùng dòng `train`/`test`.
+---
+
+### `Stage 4` — Tiền xử lý & Chuẩn bị dữ liệu
+
+**Lệnh:** `rda exec-prep`
+
+- Chạy `prep.py` trong `SandboxExecutor` bằng các hàm tất định chống rò rỉ trong `rda.runtime` (khử trùng, bỏ cột ID/rò rỉ, chuẩn hóa chuỗi, chia tập và chỉ `fit` impute/scale/encode trên `train`).
+- Tự động tính chênh lệch dòng/cột, băm `SHA-256` và chạy kiểm toán **`PrepAudit`** (sót ID/rò rỉ, trùng dòng, lệch schema hoặc chồng lấn `train`/`test`).
+
+> **Ý nghĩa:** Giảm *Plan–Execution Drift*, chặn rò rỉ dữ liệu và giúp nhiều lần chạy hội tụ về cùng một dữ liệu sạch tái lập được.
 
 <details>
 <summary><strong>Hàm tiền xử lý chuẩn hóa Stage 4 (<code>rda.runtime</code>) &amp; Kiểm toán tự động PrepAudit — Bấm để mở rộng</strong></summary>
@@ -395,10 +434,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 5 — Thực thi Phân tích & Khai phá (`rda exec-analysis`)
-- **Công việc thực hiện:** Trước khi chạy `analysis.py` trong `SandboxExecutor`, `rda exec-analysis` tự động xóa sạch `artifacts/`, `metrics_ledger.json` và `assumption_checks.json` cũ. Agent chạy kiểm định, phân cụm hoặc huấn luyện mô hình trên đúng dữ liệu đã hash ở Stage 4 — ưu tiên dùng các helper tất định trong `rda.runtime` (`run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `evaluate_binary_classifier`, `evaluate_regressor`, `evaluate_kmeans_clustering`) hoặc tự viết code tùy biến kèm `record_metric(...)`, `record_table(...)` và `record_assumption_check(...)`. Khi chạy xong, `rda` xác minh lại mã SHA-256 của `prepared_data/` và chạy **`ExecutionAudit`** (`PREP_HASH_MISMATCH`, `NON_FINITE_METRIC_VALUE`, `NON_CANONICAL_METRIC_KEY`, `METRIC_LEDGER_BLOATED`, `STAGE3_STEP_UNCOVERED`, `STAGE3_ASSUMPTION_UNCHECKED`, `FAILED_ASSUMPTION_NO_FALLBACK`) lưu vào `05_execution_outputs.json`.
-  - **Local Code Retry vs. Bounded Re-plan:** Lỗi cú pháp/kỹ thuật được sửa cục bộ ngay trong Stage 4/5 (`attempts[]`) mà không đổi kế hoạch; ngược lại, khi phát hiện giả định thống kê bị vi phạm (vd. dữ liệu lệch nặng làm méo t-test), Agent ghi nhận `status="failed"` kèm `fallback_triggered` hoặc gọi `rda replan` kèm `ReplanTrigger` (bị giới hạn bởi `max_replans`), làm mới lại Stage 4–6 theo kế hoạch mới.
-- **Ý nghĩa:** Tránh sót artifact cũ giữa các lần thử lại, triệt tiêu hiện tượng tự đặt tên chỉ số lung tung (`Metric key Jaccard`), gắn kiểm định giả định với phương án dự phòng tường minh, và đảm bảo mọi số liệu Stage 5 đều khớp đúng dữ liệu Stage 4.
+---
+
+### `Stage 5` — Thực thi Phân tích & Khai phá
+
+**Lệnh:** `rda exec-analysis`
+
+- Xóa artifact cũ rồi chạy `analysis.py` trong sandbox trên đúng dữ liệu đã hash ở Stage 4 bằng các helper tất định (`rda.runtime`), ghi sổ `metrics_ledger.json` và `assumption_checks`.
+- Xác minh lại `SHA-256` cùng **`ExecutionAudit`**; tách rõ *local code retry* (lỗi cú pháp) khỏi *bounded replan* (`rda replan` khi vi phạm giả định).
+
+> **Ý nghĩa:** Ngăn sót kết quả cũ, chuẩn hóa tên khóa chỉ số và gắn chặt mọi kiểm định giả định với phương án dự phòng tường minh.
 
 <details>
 <summary><strong>Hàm phân tích chuẩn hóa Stage 5 (<code>rda.runtime</code>) &amp; Kiểm toán tự động ExecutionAudit — Bấm để mở rộng</strong></summary>
@@ -424,12 +469,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 6 — Tổng hợp nhận định & Kiểm toán bằng chứng (`rda describe-stage --stage 6` + `rda submit-report`)
-- **Công việc thực hiện:**
-  1. Agent gọi `rda describe-stage --stage 6` để xem **Danh mục bán mở Giai đoạn 6 (`v1.0`)**.
-  2. Tổng hợp `ExecutionOutputs` thành báo cáo `FinalReport` (`06_final_report.json` và `06_final_report.md`), gán `overall_verdict` (`supported`, `partially_supported`, `not_supported`, `inconclusive`, `other`), bộ nhãn kết luận có cấu trúc cho từng `AnalyticalClaim` (`claim_type`, `support_level`, `effect_direction`, `confidence_level`), khóa dẫn chứng `evidence_keys` + giá trị chính xác `cited_values`, mục `limitations` trung thực và `recommendations`.
-  3. `rda` tự động kiểm toán **cả sự tồn tại của khóa (`evidence_coverage_rate`) lẫn độ chính xác của giá trị số trích dẫn (`cited_value_fidelity_rate` theo ngưỡng sai số làm tròn)**, xuất thêm bảng tổng hợp giả định Stage 5 + cột `Match` trong Markdown, và cảnh báo `CITED_VALUE_MISMATCH`, `MISSING_EVIDENCE_KEYS`, `CLAIM_WITHOUT_EVIDENCE`, `CAUSAL_OVERCLAIM_WARNING` (khi quy kết nhân quả trên dữ liệu quan sát), `EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS`, `CATALOG_EXTENSION_USED`.
-- **Ý nghĩa:** Chặn đứng hiện tượng "ảo giác thống kê" (trích dẫn sai hoặc phóng đại số liệu so với Stage 5), đo được độ nhất quán ở chính tầng kết luận cuối cùng (`overall_verdict_agreement`, `claim_conclusions_jaccard`), và khép kín chuỗi truy vết từ dữ liệu thô tới quyết định.
+---
+
+### `Stage 6` — Tổng hợp nhận định & Kiểm toán bằng chứng
+
+**Lệnh:** `rda describe-stage --stage 6` + `rda submit-report`
+
+- Theo **Danh mục bán mở (`v1.0`)**, Agent lập `FinalReport` (`overall_verdict`, nhãn `claim`, `evidence_keys`, `cited_values`, `limitations`, `recommendations`).
+- `rda` tự kiểm toán độ phủ khóa (`evidence_coverage_rate`), đối chiếu số học trực tiếp với Stage 5 (`cited_value_fidelity_rate`), cảnh báo suy diễn nhân quả (`CAUSAL_OVERCLAIM_WARNING`) và xuất `06_final_report.md`.
+
+> **Ý nghĩa:** Chặn ảo giác số liệu, ổn định kết luận cuối cùng giữa các lần chạy và khép kín chuỗi truy vết từ dữ liệu thô đến khuyến nghị.
 
 <details>
 <summary><strong>Tham chiếu Danh mục Bán mở Stage 6 (v1.0) &amp; Kiểm toán Giá trị Số — Bấm để mở rộng</strong></summary>
@@ -484,12 +533,15 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 ---
 
-## Khởi chạy nhanh (Quick Start)
+## Hướng dẫn cài đặt
 
-### 1. Cài đặt (Editable Mode)
+### 1. Tải mã nguồn & Cài đặt (Editable Mode)
 Yêu cầu Python `>=3.10` (`pydantic`, `typer`, `pandas`, `numpy`, `pyarrow`, `scipy`, `scikit-learn`).
 
 ```bash
+git clone https://github.com/vha06/rda.git
+cd rda
+
 # Cài đặt nhanh/offline nếu môi trường đã có sẵn các thư viện
 python -m pip install --no-build-isolation --no-deps -e .
 
@@ -504,7 +556,7 @@ rda --help
 python -m rda --help
 ```
 
-### 3. Sinh lại bộ dữ liệu Pilot (Tùy chọn)
+### 3. Dữ liệu mẫu để chạy thử (Tùy chọn)
 3 tập CSV mẫu (`seed=42`) đã được tạo sẵn trong `datasets/`. Nếu muốn sinh lại:
 ```bash
 python datasets/generate_pilot_datasets.py
@@ -513,6 +565,35 @@ python datasets/generate_pilot_datasets.py
 ### 4. Chạy bộ kiểm thử
 ```bash
 pytest -v
+```
+
+---
+
+## Cách sử dụng cùng AI Agent
+
+### 1. Kích hoạt Agent Skill (`/rda`)
+- Bộ skill nằm sẵn tại [`.agents/skills/reliable-data-agent/`](.agents/skills/reliable-data-agent/SKILL.md) (gồm hướng dẫn quy trình `SKILL.md` và tài liệu tra cứu schema `references/schemas_and_conventions.md`).
+- Khi mở repo này trên các AI Coding Agent hỗ trợ Agent Skills (như **Antigravity**, **Claude Code**, **Cursor**, **Codex CLI**, v.v.), Agent sẽ tự nhận diện skill `/rda`. Để dùng trên dự án khác, chỉ cần sao chép thư mục `.agents/skills/reliable-data-agent/` và cài đặt CLI `rda` trong môi trường Python.
+
+### 2. Hai chế độ vận hành
+- **`interactive` (Mặc định khi làm việc cùng người dùng):** Agent chạy từ `Stage 0` đến `Stage 3`, trình bày tóm tắt `TaskSpec`, `DataProfile` và kế hoạch `AnalysisPlan` rồi **dừng chờ bạn xác nhận** (`rda approve-plan`) trước khi chạy mã tiền xử lý và mô hình hóa.
+- **`autonomous`:** Chạy xuyên suốt `Stage 0 → Stage 6` không dừng duyệt — phù hợp cho đánh giá lặp nhiều lượt (`rda compare-runs`).
+
+### 3. Ví dụ Prompt mẫu
+```text
+Sử dụng skill /rda để phân tích tập dữ liệu datasets/ecommerce_churn.csv:
+xác định các yếu tố ảnh hưởng đến khả năng rời bỏ (churn), xây dựng và đánh giá
+mô hình dự đoán rủi ro rời bỏ, đồng thời đề xuất khuyến nghị vận hành.
+```
+
+Sau khi hoàn tất, toàn bộ kết quả và hồ sơ kiểm toán của phiên chạy được lưu cô lập trong `runs/<run_id>/`:
+- `06_final_report.md` & `06_final_report.json`: Báo cáo phân tích cuối cùng kèm kết quả kiểm toán bằng chứng.
+- `workspace/metrics_ledger.json`: Sổ cái toàn bộ chỉ số định lượng xuất từ Stage 5 (nguồn đối chiếu 100% số liệu).
+- `trace.jsonl` & `manifest.json`: Nhật ký vết thực thi, mã băm `SHA-256` và bản chụp toàn bộ script đã chạy.
+
+### 4. Đo độ nhất quán giữa nhiều lượt chạy (Tùy chọn)
+```bash
+rda compare-runs --runs run_01 run_02 run_03
 ```
 
 ---
@@ -526,7 +607,7 @@ pytest -v
 | **1** | `rda describe-stage` | In danh mục lựa chọn bán mở có phiên bản và tiêu chí chọn (`--stage 1\|2\|3\|6`; hỗ trợ `--run` / `--task-type` ở Stage 3) |
 | **1** | `rda submit-task-spec` | Kiểm định và lưu `01_task_spec.json` (xác minh phân hoạch cột và quy tắc danh mục) |
 | **2** | `rda profile-data` | Tính `02_deterministic_profile.json` cùng các cảnh báo chất lượng dữ liệu tự động |
-| **2** | `rda exec-inspect` | Chạy script khảo sát tự do trong sandbox (phục vụ chế độ đối chứng baseline) |
+| **2** | `rda exec-inspect` | Chạy script khảo sát dữ liệu tùy biến trong sandbox cô lập |
 | **2** | `rda submit-profile` | Lưu chú giải ngữ nghĩa và trạng thái sẵn sàng dữ liệu (`02_data_profile.json`) |
 | **3** | `rda submit-plan` | Kiểm tra DAG hợp lệ và lưu kế hoạch ban đầu `03_plan_v1.json` |
 | **3** | `rda approve-plan` | Ghi nhận sự xác nhận của người dùng cho kế hoạch hiện hành trước GĐ4 ở chế độ `interactive` |
@@ -538,51 +619,187 @@ pytest -v
 
 ---
 
-## Sử dụng cùng AI Agent
+## Thực nghiệm Đối chứng
 
-1. Nạp hoặc tham chiếu Agent Skill tại [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (hoặc gõ lệnh `/rda` trong khung chat) — kèm tài liệu tham chiếu schema & quy ước đặt tên tại [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — để Agent làm việc đúng quy trình 6 giai đoạn và hợp đồng CLI `rda`.
-2. Trong các script GĐ4 & GĐ5, sử dụng các helper tất định từ [`src/rda/runtime.py`](src/rda/runtime.py):
-   - **Stage 4 (Tiền xử lý):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_collapse_rare_categories_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
-   - **Stage 5 (Phân tích & Khai phá):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `build_baseline_estimator()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+### 4 chỉ số đo lường tính nhất quán & kiểm toán ($k$ lượt chạy)
+1. **Tỷ lệ đồng thuận tuyệt đối (*Exact Agreement*):** $\text{Agreement} = \frac{\max_v \text{count}(v)}{k} \in [1/k, 1]$ — áp dụng cho quyết định đơn trị (loại tác vụ, biến mục tiêu, chia tập, kích thước & SHA-256 Stage 4, mô hình cuối cùng, kết luận chung).
+2. **Jaccard trung bình theo cặp (*Mean Pairwise Jaccard*):** $\bar{J} = \frac{1}{\binom{k}{2}} \sum_{i < j} \frac{|A_i \cap A_j|}{|A_i \cup A_j|} \in [0, 1]$ — áp dụng cho quyết định tập hợp (tập đặc trưng, bất thường Stage 2, phương pháp Stage 3, khóa chỉ số & bằng chứng trích dẫn).
+3. **Hệ số biến thiên (*Coefficient of Variation — CV*):** $CV = \frac{s}{|\bar{x}|} \times 100\%$ — áp dụng cho chỉ số định lượng (ROC-AUC, PR-AUC, F1, độ quan trọng đặc trưng, số dòng train/test); `0%` là trùng khớp tuyệt đối.
+4. **Độ trung thực & Độ phủ bằng chứng (*Fidelity & Coverage*):** $\text{Fidelity} = \frac{N_{\text{khớp}}}{N_{\text{kiểm tra}}}$ (sai số làm tròn $\le 0{,}1\%$) — đối chiếu số trích dẫn với `metrics_ledger.json` Stage 5; `Coverage` là tỷ lệ nhận định gắn khóa bằng chứng hợp lệ.
+
+### Đối chiếu 3 lượt chạy mù (`k = 3`): `Raw Agent` vs. `RDA`
+
+- **Bộ dữ liệu:** [Hotel Booking Demand (Kaggle)](https://www.kaggle.com/datasets/jessemostipak/hotel-booking-demand) — `hotel_bookings.csv` (`119.390 × 32`)
+- **Yêu cầu phân tích (Prompt dùng chung cho cả 2 nhóm):**
+  > *"Phân tích các yếu tố ảnh hưởng đến khả năng hủy đặt phòng khách sạn (`is_canceled`) từ tập dữ liệu `hotel_bookings.csv`, xây dựng và đánh giá mô hình dự đoán rủi ro hủy phòng cho các đơn đặt phòng mới, đồng thời rút ra nhận định và khuyến nghị vận hành quản trị đặt phòng."*
+
+| Tiêu chí | Raw Agent | Chỉ số nhất quán | RDA | Chỉ số nhất quán |
+| :--- | :--- | :--- | :--- | :--- |
+| **Cấu trúc tệp** | 45 / 30 / 39 tệp (3 kiểu) | `Jaccard = 0,031` | 00→06 chuẩn (3/3) | **`Jaccard = 1,0`** |
+| **Mốc cắt / Chia tập** | `<03 · <05 · <01/2017` | `3/3 khác nhau` | Stratified 80/20 (3/3) | **`Agreement = 1,0`** |
+| **Số dòng Train / Test** | 78,7–97,2k / 22,2–40,7k | `CV 10,6% / 29,1%` | 69.704 / 17.426 (3/3) | **`CV = 0,0%`** |
+| **Mã hóa nhiều nhãn** | top 25 · 25/30/15 · Target | `3 cách khác nhau` | `top_k = 15` trên train | **`Agreement = 1,0`** |
+| **Tập đặc trưng** | 45 / 45 / 41 biến | `Jaccard = 0,498` | 29 biến sạch (3/3) | **`Jaccard = 1,0`** |
+| **Biến thể mô hình** | 7 biến thể khác nhau | `Jaccard = 0,315` | LR · RF · HGB (3/3) | **`Jaccard = 1,0`** |
+| **Mô hình cuối cùng** | HGB-TW · Ens(2) · Ens(3) | `3/3 khác nhau` | HGB (3/3 lượt) | **`Agreement = 1,0`** |
+| **HGB AUC / F1** | 0,860–0,870 / 0,669–0,687 | `CV 0,63% / 1,32%` | 0,9156 / 0,7219 (3/3) | **`CV = 0,0%`** |
+| **RF AUC / F1** | 0,842–0,867 / 0,644–0,678 | `CV 1,60% / 2,56%` | 0,9149 / 0,7045 (3/3) | **`CV 0,025% / 0,21%`** |
+| **Top-1..4 Importance** | Top-1: 0,114 / 0,132 / 0,086 | `CV 10,1–21,0%` | `country_PRT` #1 (3/3) | **`CV 0,08–0,46%`** |
+| **Kiểm toán & truy vết** | Không hash, kiểm thủ công | `Thủ công` | SHA-256 · 111/111 số | **`Fidelity = 100%`** |
+
+> **Lưu ý:** Giá trị ROC-AUC tuyệt đối được đo trên hai giao thức chia tập khác nhau (`Raw Agent` tự chọn chia theo thời gian Out-of-Time, còn `RDA` dùng `Stratified 80/20`), vì vậy bảng trên chỉ tập trung so sánh **độ nhất quán và khả năng kiểm toán qua 3 lượt chạy độc lập**.
+
+#### Tóm tắt kết luận từ các báo cáo sinh ra sau 3 lần thực thi độc lập
+
+- **Kết luận từ 3 báo cáo `Raw Agent`** *(Phân tán · Không đồng nhất)*
+  - Đề xuất **3 mô hình cuối khác nhau** (`HGB-TW`, `Ensemble 2`, `Ensemble 3`) với Champion F1 dao động **0,671–0,740** (`CV = 4,87%`).
+  - Dùng 3 mốc cắt thời gian khác nhau, giữ nguyên trùng lặp trên train (tỷ lệ hủy gốc `37,0%`), trọng số Top-1..4 biến động mạnh (`CV 10,1–21,0%`).
+- **Kết luận từ 3 báo cáo `RDA`** *(Hội tụ 3/3 · Kiểm toán 100%)*
+  - Cả 3/3 chọn **HistGradientBoosting** trên `87.130` đơn sạch (tỷ lệ hủy `27,28%`), đạt đúng **ROC-AUC = 0,9156 | PR-AUC = 0,8023 | F1 = 0,7219** (`CV = 0,0%`).
+  - Cả 3/3 khớp Top-3 yếu tố rủi ro (**#1 `country_PRT`**, #2 chỗ đỗ xe, #3 Online TA), City Hotel hủy cao hơn Resort (`29,8%` vs. `23,3%`), bỏ biến vòng đời vẫn giữ `AUC ≈ 0,908`.
 
 ---
 
-## Thực nghiệm Đối chứng & Nhánh lưu trữ Baseline
+## Cấu trúc dự án
 
-- Phiên bản nền Phase 1 được lưu trữ nguyên bản tại nhánh `vanila` (`be6caa9`) để phục vụ các thí nghiệm đối chứng (ablation studies).
-- Trong thực nghiệm chạy mù đối chứng 3 mốc (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) trên bộ dữ liệu thực tế Kaggle *Credit Risk Dataset* (`32,581 × 12`):
-  - **Stage 3 (`Selected methods Jaccard`):** tăng `0.5946 → 0.7659 → 0.844` (`+41.9%` so với `vanila`), đồng thuận `1.0` ở `split_strategy` và `assumptions`.
-  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** tăng `0.3333 → 0.6667 → 1.0`, đạt `0` giá trị thiếu và **trùng khớp SHA-256 bit-for-bit** cho `train.parquet` / `test.parquet` / `split_meta.json` trên cả `3/3` lượt ở `Hà v2`.
-  - **Stage 5 (`Metric key Jaccard` & Ổn định số liệu):** nhảy từ `0.1001 → 0.1393 → 0.6169` (gấp **6.2×** `vanila`), thu được `24` metric số dùng chung `3/3` (`18/24` đạt `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), và `HistGradientBoosting` đạt `test ROC-AUC = 0.945359` (`CV = 0.0`).
-  - **Stage 6 (Trung thực bằng chứng):** `Cited evidence Jaccard` nhảy `0.0809 → 0.1076 → 0.5021` (gấp **6.2×**), kiểm toán đạt `100%` độ trung thực số liệu (`107/107` ở `v1`, `122/122` ở `v2`, `0` sai lệch).
+```text
+rda/
+├── .gitignore                                  # Quy tắc bỏ qua tệp Git
+├── LICENSE                                     # Giấy phép MIT
+├── pyproject.toml                              # Cấu hình gói Python & CLI
+├── README.md                                   # Giới thiệu dự án (tiếng Anh)
+├── README.vi.md                                # Giới thiệu dự án (tiếng Việt)
+│
+├── .agents/
+│   └── skills/
+│       └── reliable-data-agent/
+│           ├── SKILL.md                        # Hướng dẫn Agent Skill (/rda)
+│           └── references/
+│               └── schemas_and_conventions.md  # Tra cứu schema & quy ước
+│
+├── docs/
+│   ├── PROJECT_STRUCTURE.md                    # Cấu trúc thư mục dự án
+│   ├── WORKFLOW_6_STAGES.md                    # Đặc tả luồng 6 giai đoạn
+│   ├── assets/                                 # Sơ đồ khối SVG cho README
+│   │   ├── rda_workflow_en.svg                 # Sơ đồ quy trình (tiếng Anh)
+│   │   └── rda_workflow_vi.svg                 # Sơ đồ quy trình (tiếng Việt)
+│   └── report/                                 # Báo cáo cục bộ (gitignore)
+│
+├── datasets/
+│   ├── generate_pilot_datasets.py              # Script sinh dữ liệu mẫu
+│   ├── PILOT_TASKS.md                          # Mô tả dữ liệu & bài toán mẫu
+│   ├── ecommerce_churn.csv                     # Dữ liệu mẫu: Phân loại
+│   ├── ab_pricing_experiment.csv               # Dữ liệu mẫu: Kiểm định A/B
+│   └── retail_customer_segments.csv            # Dữ liệu mẫu: Phân cụm
+│
+├── src/
+│   └── rda/
+│       ├── __init__.py                         # Khai báo package rda
+│       ├── __main__.py                         # Điểm chạy CLI (python -m rda)
+│       ├── cli.py                              # Các lệnh CLI rda
+│       ├── runtime.py                          # Hàm hỗ trợ Stage 4 & Stage 5
+│       │
+│       ├── catalogs/                           # Danh mục bán mở các giai đoạn
+│       │   ├── __init__.py                     # Export danh mục
+│       │   ├── stage1_catalog.py               # Danh mục Stage 1 (v1.0)
+│       │   ├── stage2_catalog.py               # Danh mục Stage 2 (v1.0)
+│       │   ├── stage3_catalog.py               # Danh mục Stage 3 (v1.1)
+│       │   └── stage6_catalog.py               # Danh mục Stage 6 (v1.0)
+│       │
+│       ├── schemas/                            # Lược đồ dữ liệu Pydantic
+│       │   ├── __init__.py                     # Export schema
+│       │   ├── trace.py                        # Trạng thái & nhật ký vết
+│       │   ├── stage0_schema.py                # Schema Stage 0
+│       │   ├── stage1_task.py                  # Schema Stage 1
+│       │   ├── stage2_profile.py               # Schema Stage 2
+│       │   ├── stage3_plan.py                  # Schema Stage 3
+│       │   ├── stage4_prep.py                  # Schema Stage 4
+│       │   ├── stage5_execution.py             # Schema Stage 5
+│       │   └── stage6_report.py                # Schema Stage 6
+│       │
+│       ├── core/                               # Thành phần lõi điều phối
+│       │   ├── __init__.py                     # Export module lõi
+│       │   ├── state.py                        # Quản lý trạng thái & SHA-256
+│       │   ├── gatekeeper.py                   # Cổng kiểm soát giai đoạn
+│       │   └── sandbox.py                      # Môi trường chạy mã cô lập
+│       │
+│       ├── tools/                              # Công cụ thực thi từng giai đoạn
+│       │   ├── __init__.py                     # Export công cụ
+│       │   ├── ingestion.py                    # Nạp lược đồ thô (Stage 0)
+│       │   ├── profiler.py                     # Lập hồ sơ dữ liệu (Stage 2)
+│       │   ├── runner.py                       # Điều phối sandbox (Stage 2, 4, 5)
+│       │   └── reporter.py                     # Kiểm toán & xuất báo cáo (Stage 6)
+│       │
+│       ├── policies/                           # Chính sách kiểm định cắm/rút
+│       │   ├── __init__.py                     # Đăng ký policy
+│       │   ├── base.py                         # Giao diện chính sách nền
+│       │   └── vanilla.py                      # Chính sách kiểm định mặc định
+│       │
+│       └── eval/                               # Đánh giá đa lượt chạy
+│           ├── __init__.py                     # Export module đánh giá
+│           └── comparator.py                   # So sánh độ nhất quán các lượt chạy
+│
+├── tests/                                      # Bộ kiểm thử tự động (pytest)
+│   ├── test_schemas_and_gatekeeper.py          # Test schema & cổng kiểm soát
+│   ├── test_profiler_and_sandbox.py            # Test profiler & sandbox
+│   └── test_end_to_end_flow.py                 # Test luồng đầu-cuối (Stage 0→6)
+│
+└── runs/                                       # Kết quả các lượt chạy (gitignore)
+```
 
 ---
 
-## Bộ dữ liệu thử nghiệm Pilot (`datasets/`)
+## Phạm vi, Hạn chế & Hướng phát triển
 
-3 tập dữ liệu bảng tổng hợp tất định (`seed=42`) có cài sẵn các bẫy thực tế cho EDA, phân loại, kiểm định giả thuyết và phân cụm. Xem mô tả chi tiết và 4 câu hỏi benchmark tại [`datasets/PILOT_TASKS.md`](datasets/PILOT_TASKS.md).
+### Phạm vi áp dụng
+- Tối ưu cho **dữ liệu có cấu trúc dạng bảng** (`CSV`, `Parquet`) ở cấp độ quy trình thực thi tác tử.
+- Không can thiệp huấn luyện hay tinh chỉnh (*fine-tune*) LLM nền tảng, và không nhằm thay thế hạ tầng kỹ thuật dữ liệu doanh nghiệp (ETL/Data Warehouse).
 
-| Tập dữ liệu | Kích thước | Tác vụ mục tiêu | Các bẫy được cài sẵn |
-| :--- | :--- | :--- | :--- |
-| `datasets/ecommerce_churn.csv` | `800 × 9` | EDA, Classification | Cột ID số, 12 dòng trùng, giá trị thiếu, ngoại lai cực trị, chuỗi bẩn hoa/thường & khoảng trắng, mất cân bằng lớp, bẫy rò rỉ dữ liệu (`post_churn_survey_score`) |
-| `datasets/ab_pricing_experiment.csv` | `600 × 6` | Hypothesis Testing, EDA | Cột ID số, giá trị thiếu, doanh thu chứa nhiều số 0 lệch phải + 6 khách hàng "cá voi" làm méo kiểm định t-test tham số |
-| `datasets/retail_customer_segments.csv` | `500 × 6` | Clustering, EDA | Cột ID số, 4 cụm tiềm ẩn chênh lệch thang đo lớn, đa cộng tuyến, giá trị thiếu, ngoại lai cực trị |
+### Hạn chế hiện tại
+1. **Quy mô thực nghiệm:** Thực nghiệm đối chứng hiện dừng ở `k = 3` lượt chạy độc lập trên một dòng LLM, chủ yếu tập trung vào phân loại và phân cụm.
+2. **Độ phủ thuật toán Stage 3:** Danh mục phương pháp hiện tập trung vào nhóm thuật toán nền tảng của `scikit-learn`, chưa tích hợp sẵn các thư viện/kỹ thuật chuyên sâu như `XGBoost`/`LightGBM`, `DBSCAN`, `TargetEncoder` hay quy tắc chia *Out-of-Time* tự động.
+3. **Ưu tiên Độ tin cậy trước tối ưu điểm số:** Giai đoạn hiện tại tập trung cải thiện tính nhất quán và khả năng kiểm toán quy trình, chưa đi sâu tối ưu hóa độ chính xác mô hình đầu ra.
+4. **Đánh đổi chi phí & thời gian:** Quy trình 6 giai đoạn kèm kiểm toán có thể làm tăng số token và thời gian thực thi, nhưng mức đánh đổi định lượng này chưa được đo đạc đầy đủ.
 
----
-
-## Cấu trúc dự án & Tài liệu
-
-- [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Đặc tả chuẩn luồng 6 giai đoạn, hợp đồng hiện vật, phân biệt *local retry* vs. *bounded replan* và điểm mở rộng `PolicyHooks`
-- [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Cây thư mục chi tiết kèm ghi chú chức năng từng thư mục và tập tin
-- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Hướng dẫn vận hành chuẩn (lệnh `/rda`) và [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) tài liệu tra cứu schema
-- `src/rda/` — Mã nguồn chính (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
-- `tests/` — Bộ kiểm thử tự động (`pytest`)
+### Hướng phát triển tiếp theo
+- Mở rộng đánh giá lên `k = 5`, bổ sung bài toán hồi quy và kiểm chứng chéo trên nhiều dòng LLM khác nhau.
+- Mở rộng Playbook Stage 3 (`XGBoost`/`LightGBM`, `DBSCAN`, chia *Out-of-Time*) và tinh chỉnh cơ chế tiền xử lý Stage 2–4.
+- Tiếp tục nghiên cứu chuyên sâu hai chiều **Tính nhất quán (*Consistency*)** và **Độ bền vững (*Robustness*)**, tiến tới mở rộng sang **Khả năng dự đoán (*Predictability*)**, **Tính an toàn (*Safety*)** và tối ưu hóa độ chính xác đầu ra.
 
 ---
 
-## Tiến độ phát triển
+## Đóng góp & Phản hồi
 
-- [x] **Phase 1 (Hoàn thành — lưu trữ trên nhánh `vanila` @ `be6caa9`):** Bộ gói Python & CLI `rda` 6 giai đoạn (+ GĐ0), `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, 3 tập dữ liệu pilot và bộ test nền.
-- [x] **Phase 2A (Hoàn thành — Nâng cấp Tính nhất quán Stage 1–6):** Chế độ `interactive`/`autonomous` kèm cổng duyệt kế hoạch Stage 3, Agent Skill `/rda`, Danh mục bán mở có phiên bản (`v1.0` cho Stage 1, 2, 6; `v1.1` cho Stage 3 với `HistGradientBoosting`), profiler gắn với ngữ cảnh tác vụ & sandbox `hybrid`, các helper tất định Stage 4–5 trong `rda.runtime` (gồm `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, kiểm toán trung thực giá trị số `cited_value_fidelity_rate`, mở rộng `compare-runs` (bổ sung bảng thống kê metric xuất hiện `>=2` lượt), bộ test `pytest` (`31/31` passed) và thực nghiệm đối chứng độ nhất quán 3 mốc trên dữ liệu thực tế.
-- [ ] **Phase 2B (Tiếp theo):** Hoàn thiện `ConsistencyPolicy` (xử lý dao động đặt tên `step_id` và gắn nhãn `claim_type` ở Stage 6).
-- [ ] **Phase 3 (Dự kiến):** Mở rộng chính sách cho *Độ bền bỉ (Robustness)*, *Khả năng dự đoán (Predictability)* và *Tính an toàn (Safety)*.
+Dự án rất hoan nghênh mọi góp ý, trải nghiệm dùng thử và đóng góp từ cộng đồng:
+- **Báo lỗi & Góp ý:** Mở [GitHub Issue](https://github.com/vha06/rda/issues) khi gặp lỗi cài đặt, tình huống dữ liệu đặc biệt hoặc có ý tưởng cải thiện quy trình.
+- **Chia sẻ ca thử nghiệm:** Đóng góp thêm bộ dữ liệu/prompt thực tế để kiểm chứng tính nhất quán và độ bền vững của khung RDA.
+- **Đóng góp mã nguồn:** Gửi Pull Request để mở rộng phương pháp trong danh mục Stage 3, hàm hỗ trợ tiền xử lý trong `src/rda/runtime.py`, hoặc chính sách kiểm định trong `src/rda/policies/`.
+
+---
+
+## Tác giả, Giấy phép & Trích dẫn
+
+- **Nhóm nghiên cứu:** Chu Việt Hà, Bùi Quang Lê
+- **Giấy phép:** Phát hành dưới giấy phép [MIT License](LICENSE).
+
+Nếu bạn sử dụng hoặc tham khảo khung phương pháp luận `RDA` trong nghiên cứu hoặc dự án của mình, bạn có thể trích dẫn:
+
+```bibtex
+@software{chu2026rda,
+  author  = {Chu, Viet Ha and Bui, Quang Le},
+  title   = {Reliable Data-Agent (RDA): Process-Level Reliability Framework for Agentic Tabular Data Analysis and Mining},
+  year    = {2026},
+  url     = {https://github.com/vha06/rda},
+  license = {MIT}
+}
+```
+
+---
+
+## Tài liệu tham khảo
+
+1. Rabanser, S., Kapoor, S., Kirgis, P., Liu, K., Utpala, S., & Narayanan, A. (2026). *Towards a Science of AI Agent Reliability*. International Conference on Machine Learning (ICML 2026). [arXiv:2602.16666](https://arxiv.org/abs/2602.16666)
+2. Zhu, Y., et al. (2025). *A Survey of Data Agents: Emerging Paradigm or Overstated Hype?* [arXiv:2510.23587](https://arxiv.org/abs/2510.23587)
+3. Fu, Y., Wang, D., Ying, W., Zhang, X., Liu, H., & Pei, J. (2025). *Autonomous Data Agents: A New Opportunity for Smart Data*. [arXiv:2509.18710](https://arxiv.org/abs/2509.18710)
+4. Yao, S., Shinn, N., Razavi, P., & Narasimhan, K. (2024). *τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains*. [arXiv:2406.12045](https://arxiv.org/abs/2406.12045)
+5. António, N., de Almeida, A., & Nunes, L. (2019). *Hotel booking demand datasets*. Data in Brief, 22, 41–49. [doi:10.1016/j.dib.2018.11.126](https://doi.org/10.1016/j.dib.2018.11.126)

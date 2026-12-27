@@ -2,58 +2,84 @@
 
 # Reliable Data-Agent (`rda`)
 
-**A 6-Stage (+ Stage 0 Deterministic Ingestion) Workflow Protocol, Sandboxed CLI Toolset, and Experimental Testbed for Reliable Agentic Tabular Data Analysis & Mining.**
+[![Python >=3.10](https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f.svg)](LICENSE)
+[![Agent Skill: /rda](https://img.shields.io/badge/Agent%20Skill-%2Frda-0e7490)](.agents/skills/reliable-data-agent/SKILL.md)
+[![Process-Level Reliability](https://img.shields.io/badge/Focus-Process--Level%20Reliability-0f2942)](#why-rda)
+
+**A 6-Stage (+ Stage 0 Deterministic Ingestion) Workflow Protocol, Sandboxed CLI Toolset, and Agent Skill (`/rda`) for Reliable Agentic Tabular Data Analysis & Mining.**
 
 `rda` separates **agentic reasoning** (task interpretation, DAG planning, script authoring, insight synthesis) from **deterministic tooling** (schema snapshotting, profiling, stage gatekeeping, isolated sandbox execution, SHA-256 provenance, and cross-run consistency comparison).
+
+### Table of Contents
+- [Why RDA?](#why-rda)
+- [How It Works](#how-it-works)
+- [Stages & Rationale](#stages--rationale)
+- [Installation Guide](#installation-guide)
+- [Usage with AI Agents](#usage-with-ai-agents)
+- [CLI Commands](#cli-commands)
+- [Empirical Comparison](#empirical-comparison)
+- [Project Structure](#project-structure)
+- [Scope, Limitations & Roadmap](#scope-limitations--roadmap)
+- [Contributing & Feedback](#contributing--feedback)
+- [Authors, License & Citation](#authors-license--citation)
+- [References](#references)
+
+---
+
+## Why RDA?
+
+- **Challenges of Autonomous Data Agents:** LLM-based agents can decompose tasks, call tools, and execute code at L2–L3 autonomy levels (*Zhu et al., 2025*). However, real-world operational datasets are rarely AI-ready (*Data Readiness*: mixed formats, implicit semantics, duplicates, post-outcome leakage traps).
+- **Compounding Drift in Unconstrained Runs:** Without a structured protocol, intermediate choices (feature selection, splitting, preprocessing, model choice) diverge across runs — producing plausible-sounding insights that **change from run to run**, **lack numerical grounding**, and **cannot be audited**.
+- **RDA's Approach — Process-Level Reliability:** Rather than evaluating reports post-hoc, `rda` embeds deterministic checks, verification gates, and provenance tracking across all 6 stages, anchored in the 4 core agent reliability dimensions (*Rabanser et al., 2026*: **Consistency**, **Robustness**, extending toward **Predictability** & **Safety**) plus two data-analysis enablers: **Groundedness** and **Traceability**.
 
 ---
 
 ## How It Works
 
-```text
-[User Query + Tabular Dataset]
-       │
-       ▼
-(0) Deterministic Ingestion  ──► 00_raw_schema.json (real schema, sample rows, sha256)
-       │
-       ▼
-(1) Task Formulation         ──► 01_task_spec.json (task_type, target, columns verified)
-       │
-       ▼
-(2) Data Profiling           ──► 02_data_profile.json (+ 02_deterministic_profile.json)
-       │
-       ▼
-(3) Analytical Planning      ──► 03_plan_v{k}.json (acyclic DAG, assumptions, split_strategy)
-       │         ▲                 └─► [Interactive Gate: `rda approve-plan` with user confirmation]
-       ▼         │ Bounded Re-plan (03_replan_trigger_v{k}.json, capped by max_replans)
-(4) Data Preparation         ──► 04_prep_result.json + workspace/prepared_data/
-       │                         (local code retries tracked separately from replan)
-       ▼
-(5) Core Execution & Mining  ──► 05_execution_outputs.json + workspace/metrics_ledger.json
-       │                         (local code retries tracked separately from replan)
-       ▼
-(6) Insight Synthesis        ──► 06_final_report.json + 06_final_report.md (evidence_audit)
-```
+![RDA 6-Stage Workflow Diagram](docs/assets/rda_workflow_en.svg)
+
+### Stage Inputs & Outputs
+
+- **`Stage 0` (Ingestion):** Raw tabular file (`CSV`/`Parquet`) + user query → `00_raw_schema.json` (real column names, dtypes, 5 sample rows, `SHA-256`).
+- **`Stage 1` (Task Formulation):** `00_raw_schema.json` + query → `01_task_spec.json` (`task_type`, target column, full column-role partition).
+- **`Stage 2` (Data Profiling):** Raw data + `01_task_spec.json` → `02_deterministic_profile.json` and `02_data_profile.json` (anomalies, semantics, `readiness_status`).
+- **`Stage 3` (Analytical Planning):** `01_task_spec.json` + `02_data_profile.json` → `03_plan_v{k}.json` (acyclic DAG, methods, assumptions, `split_strategy`); revised via `03_replan_trigger_v{k}.json` on `rda replan`.
+- **`Stage 4` (Data Preparation):** Raw data + `03_plan_v{k}.json` (approved in `interactive` mode) → `04_prep_result.json` + `workspace/prepared_data/` (`train`/`test`/`split_meta`, `PrepAudit`, `SHA-256`).
+- **`Stage 5` (Core Execution & Mining):** `workspace/prepared_data/` + `03_plan_v{k}.json` → `05_execution_outputs.json` + `workspace/metrics_ledger.json` (`assumption_checks`, `ExecutionAudit`, tables/figures).
+- **`Stage 6` (Insight Synthesis & Audit):** `05_execution_outputs.json` + `metrics_ledger.json` → `06_final_report.json` + `06_final_report.md` (with `evidence_audit` & `cited_value_fidelity_rate`).
 
 ### Core Safeguards
 - **`StageGatekeeper`**: Enforces sequential stage completion, verifies referenced columns exist in raw data, validates `AnalysisPlan` as an acyclic DAG, enforces user plan approval in `interactive` mode, and caps `max_replans`.
 - **`SandboxExecutor`**: Runs Agent-authored preparation and analysis scripts in isolated subprocesses with UTF-8 stdio and timeouts.
 - **`RunManager` & `trace.jsonl`**: Persists every stage artifact, script snapshot, SHA-256 hash, and execution attempt inside `runs/<run_id>/`.
-- **Pluggable `PolicyHooks`**: Currently ships with `VanillaPolicy` (Phase 1 baseline) and provides stage validation hooks (`validate_stage1`–`validate_stage6`) for Phase 2+ reliability policies.
+- **Pluggable `PolicyHooks`**: Enforces cross-stage checks (`validate_stage1`–`validate_stage6`) and lets you plug in custom reliability policies as the system grows.
 
 ---
 
-## Stage-by-Stage Breakdown & Rationale
+## Stages & Rationale
 
-Each stage in `rda` separates **what the Agent reasons about** from **what deterministic tools verify and lock**, directly targeting a specific failure mode of unconstrained LLM data analysis:
+Each stage separates **agentic reasoning** from **deterministic verification and provenance locking**, targeting a specific failure mode or source of variance in automated data analysis:
 
-### Stage 0 — Deterministic Ingestion (`rda init-run`)
-- **What happens:** Creates an isolated `runs/<run_id>/` workspace, copies the raw dataset without modifying it, computes its `SHA-256` hash, and deterministically extracts column names, dtypes, non-null/null counts, unique counts, and 5 sample rows into `00_raw_schema.json`.
-- **Why it matters:** Guarantees input immutability and forces the Agent to ground its task formulation in real column names and types rather than hallucinating schema details before seeing the table.
+### `Stage 0` — Deterministic Ingestion
 
-### Stage 1 — Task Formulation (`rda describe-stage --stage 1` → `rda submit-task-spec`)
-- **What happens:** Using the versioned **Semi-Open Catalog (`v1.0`)**, the Agent selects a standardized `task_type` (with tie-breaker rules + optional `secondary_tasks`), `inference_goal`, `required_deliverables`, `methodological_constraints`, and partitions **every** raw column into `column_roles` (`primary_outcome`, `secondary_outcome`, `treatment_or_group`, `predictor_or_covariate`, `identifier`, `time_index`, `excluded_or_suspected_leakage`, or `other`). When a novel dataset/problem falls outside the catalog, `other` is allowed with mandatory justification (`CATALOG_EXTENSION_USED`). `StageGatekeeper` validates column existence and complete partition.
-- **Why it matters:** Eliminates free-form scope and column-role drift across repeated runs without boxing out unfamiliar data types or analytical tasks.
+**Command:** `rda init-run`
+
+- Creates an isolated `runs/<run_id>/` workspace, copies the raw dataset intact, and computes its `SHA-256` hash.
+- Deterministically extracts real column names, dtypes, null/unique counts, and 5 sample rows into `00_raw_schema.json`.
+
+> **Why it matters:** Guarantees input immutability and grounds the Agent in the real schema from the start, preventing hallucinated column names.
+
+---
+
+### `Stage 1` — Task Formulation
+
+**Commands:** `rda describe-stage --stage 1` → `rda submit-task-spec`
+
+- Using the **Semi-Open Catalog (`v1.0`)**, the Agent picks `task_type`, `inference_goal`, `required_deliverables`, `methodological_constraints`, and partitions **every** raw column in `column_roles` (keeping a justified `other` escape hatch).
+- `StageGatekeeper` verifies that every referenced column exists and the partition is complete.
+
+> **Why it matters:** Eliminates scope and column-role drift across repeated runs without boxing out unfamiliar tasks.
 
 <details>
 <summary><strong>View Stage 1 Semi-Open Catalog details (v1.0 — 5 decision lists &amp; tie-breaker rules)</strong></summary>
@@ -133,23 +159,27 @@ Each stage in `rda` separates **what the Agent reasons about** from **what deter
 
 </details>
 
-### Stage 2 — Data Inspection & Profiling (`rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`)
-- **What happens:**
-  1. The Agent inspects Stage 2's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 2` (or `rda describe-stage --stage 2 --json-out`).
-  2. In standard mode, `rda profile-data` runs a **task-aware** deterministic profiler parameterized by Stage 1's `TaskSpec`, saving `02_deterministic_profile.json` (descriptive stats including `zero_rate`, correlations, target/group balance with chi-square SRM check, and automated warnings including `POSSIBLE_ID_COLUMN`, `DUPLICATE_ROWS`, `HIGH_MISSINGNESS`, `STRING_WHITESPACE_OR_CASING`, `ZERO_INFLATION`, `SUSPECTED_LEAKAGE_CORRELATION`, `HIGH_MULTICOLLINEARITY`, `SCALE_DISPARITY`, `CLASS_IMBALANCE`, and `GROUP_IMBALANCE_SRM`). An ad-hoc `rda exec-inspect` path remains available for custom formatting/date checks or baseline ablation.
-  3. The Agent assigns a semantic role to every raw column (`semantic_annotations`), records catalog-standardized `structured_anomalies` (paired with `recommended_action`), and sets `readiness_status` (`ready`, `ready_with_cleaning`, `blocked`) in `02_data_profile.json`. Custom `"other"` entries require non-empty `justification` and trigger `CATALOG_EXTENSION_USED` trace flags; `StageGatekeeper` warns on Stage 1→2 role shifts and **hard-blocks Stage 3** whenever `readiness_status == "blocked"`.
-- **Why it matters:** Real-world tables contain silent traps (numeric IDs, dirty categories, zero-inflated metrics, leakage columns, extreme scale gaps, sample ratio mismatch). Coupling task-aware deterministic detection with a guided anomaly/action catalog prevents silent traps while leaving a justified escape hatch for unexpected domain anomalies.
+---
+
+### `Stage 2` — Data Inspection & Profiling
+
+**Commands:** `rda describe-stage --stage 2` + `rda profile-data` / `rda exec-inspect` → `rda submit-profile`
+
+- Runs task-aware `rda profile-data` to detect silent traps (missingness, duplicates, dirty strings, `zero_inflation`, leakage, multicollinearity, scale disparity, SRM), with optional `rda exec-inspect` sandbox checks (`hybrid` / `ad_hoc_sandbox`).
+- The Agent tags semantic roles and anomalies/actions via **Catalog `v1.0`**, setting `readiness_status` (`blocked` hard-stops Stage 3).
+
+> **Why it matters:** Catches real-world data traps consistently while keeping a justified escape hatch for domain-specific inspection.
 
 <details>
 <summary><strong>Stage 2 Sandbox Mechanism (<code>rda exec-inspect</code>) — Role, 3 Modes & Quick Try</strong></summary>
 
 In Stage 2, inspecting the raw dataset supports **3 `profiling_mode` options**:
 
-| Mode (`profiling_mode`) | CLI Command(s) | When to Use | Role in RDA Research |
+| Mode (`profiling_mode`) | CLI Command(s) | When to Use | Benefit in Practice |
 | :--- | :--- | :--- | :--- |
-| `standardized_tool` (Default) | `rda profile-data` | Standard workflows: uses the task-aware deterministic profiler so core traps are never missed. | **Standardized RDA arm:** guarantees 100% deterministic baseline evidence across repeated runs. |
-| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | When custom domain/cross-column checks are needed beyond fixed heuristics (e.g., impossible domain ranges, mixed date strings, cross-column contradictions). | **Safe escape hatch:** keeps deterministic core coverage while allowing targeted deep inspection. |
-| `ad_hoc_sandbox` | `rda exec-inspect` only | Ablation experiments where the Agent writes its own EDA script from scratch without the standardized profiler. | **Unassisted baseline arm:** measures natural cross-run variance when the Agent improvises inspection code. |
+| `standardized_tool` (Default) | `rda profile-data` | Standard workflows: uses the task-aware deterministic profiler so core traps are never missed. | Guarantees 100% deterministic baseline checks across repeated runs. |
+| `hybrid` | `rda profile-data` **+** `rda exec-inspect` | When custom domain/cross-column checks are needed beyond fixed heuristics (e.g., impossible domain ranges, mixed date strings, cross-column contradictions). | Keeps core coverage while remaining flexible for domain-specific anomalies. |
+| `ad_hoc_sandbox` | `rda exec-inspect` only | When you want the Agent to run a completely custom exploration script inside the isolated sandbox. | Full flexibility with SHA-256 script tracking and enforced timeouts. |
 
 **What does the Stage 2 Sandbox (`SandboxExecutor`) guarantee during `rda exec-inspect`?**
 1. **Subprocess Isolation & Timeout:** Runs the inspection script in an isolated subprocess (`cwd = runs/<run_id>/workspace`) with UTF-8 stdio and an enforced timeout (`120s` default via `--timeout`).
@@ -246,14 +276,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 3 — Analytical Planning & Approval Gate (`rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`)
-- **What happens:**
-  1. The Agent inspects Stage 3's **Semi-Open Extensible Catalog (`v1.1`)** via `rda describe-stage --stage 3 --run <run_id>` (or `--task-type <task_type>`), which filters the 4 Stage 3 registries (`methods`, `evaluation_metrics`, `split_strategies`, `assumption_types`) to the active problem class and provides the default **Decision Playbook**.
-  2. The Agent builds an acyclic execution **DAG** (`03_plan_v{k}.json`) specifying ordered steps (`stage4_prep` / `stage5_execution`), Stage 2-aligned `preprocessing_ops`, atomic `selected_methods`, `evaluation_metrics`, `assumptions_to_check` (`assumption_type` + fallback strategies), `split_strategy` (+ `split_details`), and deterministic `random_state` parameters. Custom `"other"` entries require explicit justification/`custom_*` names.
-  3. `StageGatekeeper` blocks reverse cross-stage dependencies (`stage4_prep` depending on `stage5_execution`) and `VanillaPolicy` cross-checks Stage 1 deliverables + Stage 2 anomalies (`STAGE2_ANOMALY_UNADDRESSED`, `STAGE1_DELIVERABLE_UNCOVERED`, `SEED_NOT_FIXED`, `STEP_METHOD_MISMATCH`, `CATALOG_EXTENSION_USED`).
-  - **Interactive Gate (`--mode interactive`, default):** Execution pauses here so the Agent presents `TaskSpec`, `DataProfile`, and `AnalysisPlan` to the user; `StageGatekeeper` blocks Stage 4 until `rda approve-plan` records user confirmation.
-  - **Autonomous Mode (`--mode autonomous`):** Proceeds automatically for blind multi-run consistency experiments (`pass^k`).
-- **Why it matters:** Stage 3 is the primary source of methodological divergence. Coupling a task-filtered atomic method catalog, explicit Stage 1–2 cross-checks, and human alignment before execution slashes arbitrary drift across repeated runs while keeping a justified `other` escape hatch.
+---
+
+### `Stage 3` — Analytical Planning & Approval Gate
+
+**Commands:** `rda describe-stage --stage 3` + `rda submit-plan` → `rda approve-plan` / `rda replan`
+
+- Using the task-filtered **Semi-Open Catalog (`v1.1`)** and **Decision Playbook**, the Agent builds an acyclic **DAG** (`03_plan_v{k}.json`) covering Stage 4/5 steps, `preprocessing_ops`, atomic methods, metrics, assumptions + fallbacks, `split_strategy`, and fixed `random_state`.
+- In `--mode interactive`, execution pauses for user approval via `rda approve-plan`; in `--mode autonomous`, the workflow runs end-to-end without pausing.
+
+> **Why it matters:** Constrains the biggest source of methodological divergence using standardized options, Stage 1–2 cross-checks, and human sign-off before execution.
 
 <details>
 <summary><strong>Stage 3 Semi-Open Catalog Reference (v1.1) — Click to expand Decision Playbook & all 4 categories</strong></summary>
@@ -366,9 +398,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 4 — Data Preparation (`rda exec-prep`)
-- **What happens:** The Agent writes `prep.py` (preferring deterministic, leak-free helpers in `rda.runtime` such as `deduplicate_rows`, `drop_columns`, `normalize_string_columns`, `stratified_train_test_split`, `fit_impute_train_test`, `fit_scale_train_test`, `fit_encode_onehot_train_test`, or logging custom logic via `record_prep_step`) and runs it inside `SandboxExecutor`. Before each run, `prepared_data/` is cleared; after exit 0, `rda` computes `PrepDiffSummary` (row/column deltas, `output_columns`, SHA-256 of data outputs), `SplitInfo`, `prep_steps`, and an automatic **`PrepAudit`** verified by `validate_stage4` (`LEAKAGE_COLUMN_REMAINING`, `ID_COLUMN_REMAINING`, `DUPLICATES_REMAINING`, `TRAIN_TEST_SCHEMA_MISMATCH`, `TRAIN_TEST_OVERLAP`, `SPLIT_SEED_MISSING`, `STAGE3_PREP_OP_UNEXECUTED`) into `04_prep_result.json`.
-- **Why it matters:** Bridges Stage 3 plans and Stage 5 execution without *Plan–Execution Drift*: shared deterministic helpers eliminate arbitrary pandas variations, train-only `fit_*` transforms stop data leakage, and `PrepAudit` catches leftover ID/leakage columns or split overlaps automatically.
+---
+
+### `Stage 4` — Data Preparation
+
+**Command:** `rda exec-prep`
+
+- Runs `prep.py` inside `SandboxExecutor` using deterministic, leak-free `rda.runtime` helpers (deduplication, ID/leakage drop, string normalization, splitting, and train-only `fit_*` transforms).
+- Automatically computes row/column deltas, `SHA-256` hashes, and runs **`PrepAudit`** (leftover ID/leakage, duplicates, schema mismatch, or `train`/`test` overlap).
+
+> **Why it matters:** Eliminates *Plan–Execution Drift*, prevents train/test leakage, and drives repeated runs toward reproducible prepared data.
 
 <details>
 <summary><strong>Stage 4 Deterministic Helpers (<code>rda.runtime</code>) &amp; Automated PrepAudit Checks — Click to expand</strong></summary>
@@ -395,10 +434,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 5 — Core Execution & Mining (`rda exec-analysis`)
-- **What happens:** Before running `analysis.py` inside `SandboxExecutor`, `rda exec-analysis` clears stale `artifacts/`, `metrics_ledger.json`, and `assumption_checks.json`. The Agent runs statistical tests, clustering, or predictive models against the hash-verified Stage 4 output — preferring deterministic `rda.runtime` helpers (`run_srm_check`, `run_binary_ab_tests`, `run_continuous_ab_tests`, `evaluate_binary_classifier`, `evaluate_regressor`, `evaluate_kmeans_clustering`) or logging custom code via `record_metric(...)`, `record_table(...)`, and `record_assumption_check(...)`. On exit 0, `rda` re-verifies Stage 4 `prepared_data/` hashes and runs **`ExecutionAudit`** (`PREP_HASH_MISMATCH`, `NON_FINITE_METRIC_VALUE`, `NON_CANONICAL_METRIC_KEY`, `METRIC_LEDGER_BLOATED`, `STAGE3_STEP_UNCOVERED`, `STAGE3_ASSUMPTION_UNCHECKED`, `FAILED_ASSUMPTION_NO_FALLBACK`) into `05_execution_outputs.json`.
-  - **Local Code Retry vs. Bounded Re-plan:** Syntax or runtime bugs are fixed locally within Stage 4/5 (`attempts[]`) without altering the plan; however, if statistical assumptions fail (e.g., severe non-normality invalidating a parametric test), the Agent records `status="failed"` with `fallback_triggered` or triggers `rda replan` with a `ReplanTrigger` (capped by `max_replans`), invalidating Stage 4–6 so the pipeline re-runs cleanly under the revised plan.
-- **Why it matters:** Prevents stale artifacts across retries, eliminates arbitrary metric-key drift (`Metric key Jaccard`), anchors assumption checks to explicit outcomes/fallbacks, and guarantees every Stage 5 scalar came from hash-verified Stage 4 data.
+---
+
+### `Stage 5` — Core Execution & Mining
+
+**Command:** `rda exec-analysis`
+
+- Clears stale artifacts, then runs `analysis.py` in the sandbox against hash-verified Stage 4 outputs via deterministic `rda.runtime` helpers, logging `metrics_ledger.json` and `assumption_checks`.
+- Re-verifies `SHA-256` and runs **`ExecutionAudit`**, separating *local code retry* (syntax bugs) from *bounded replan* (`rda replan` on violated assumptions).
+
+> **Why it matters:** Prevents stale outputs, standardizes metric keys, pairs assumption checks with explicit fallbacks, and ties every number to verified Stage 4 data.
 
 <details>
 <summary><strong>Stage 5 Deterministic Helpers (<code>rda.runtime</code>) &amp; Automated ExecutionAudit Checks — Click to expand</strong></summary>
@@ -424,12 +469,16 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 </details>
 
-### Stage 6 — Insight Synthesis & Evidence Audit (`rda describe-stage --stage 6` + `rda submit-report`)
-- **What happens:**
-  1. The Agent inspects Stage 6's **Semi-Open Extensible Catalog (`v1.0`)** via `rda describe-stage --stage 6`.
-  2. It synthesizes `ExecutionOutputs` into a structured `FinalReport` (`06_final_report.json` and `06_final_report.md`) with an explicit `overall_verdict` (`supported`, `partially_supported`, `not_supported`, `inconclusive`, `other`), structured claim conclusion tags (`claim_type`, `support_level`, `effect_direction`, `confidence_level`), exact `evidence_keys` + `cited_values`, honest `limitations`, and `recommendations`.
-  3. `rda` automatically audits **both** key existence (`evidence_coverage_rate`) **and numerical value fidelity** (`cited_value_fidelity_rate` within rounding tolerance), renders a `Match` column + Stage 5 Assumption Checks table in Markdown, and flags `CITED_VALUE_MISMATCH`, `MISSING_EVIDENCE_KEYS`, `CLAIM_WITHOUT_EVIDENCE`, `CAUSAL_OVERCLAIM_WARNING` (for observational tasks under `no_causal_claim_without_experiment`), `EMPTY_LIMITATIONS_WITH_FAILED_ASSUMPTIONS`, and `CATALOG_EXTENSION_USED`.
-- **Why it matters:** Blocks "statistical hallucination" (invented or misquoted numbers), stabilizes cross-run conclusion agreement (`overall_verdict_agreement`, `claim_conclusions_jaccard`), and completes the provenance trail from raw CSV to final decision.
+---
+
+### `Stage 6` — Insight Synthesis & Evidence Audit
+
+**Commands:** `rda describe-stage --stage 6` + `rda submit-report`
+
+- Using **Catalog `v1.0`**, the Agent writes `FinalReport` (`overall_verdict`, claim tags, `evidence_keys`, `cited_values`, `limitations`, `recommendations`).
+- `rda` audits key coverage (`evidence_coverage_rate`), checks cited numbers directly against Stage 5 (`cited_value_fidelity_rate`), flags causal overclaims (`CAUSAL_OVERCLAIM_WARNING`), and renders `06_final_report.md`.
+
+> **Why it matters:** Blocks statistical hallucination, stabilizes final conclusions across runs, and completes the provenance chain from raw CSV to recommendation.
 
 <details>
 <summary><strong>Stage 6 Semi-Open Catalog Reference (v1.0) &amp; Value-Fidelity Audit — Click to expand</strong></summary>
@@ -484,12 +533,15 @@ rda exec-inspect --run <run_id> --script runs/<run_id>/workspace/tmp/check_logic
 
 ---
 
-## Quick Start
+## Installation Guide
 
-### 1. Install (Editable Mode)
+### 1. Clone & Install (Editable Mode)
 Requires Python `>=3.10` (`pydantic`, `typer`, `pandas`, `numpy`, `pyarrow`, `scipy`, `scikit-learn`).
 
 ```bash
+git clone https://github.com/vha06/rda.git
+cd rda
+
 # Offline / fast editable install (if dependencies are already present)
 python -m pip install --no-build-isolation --no-deps -e .
 
@@ -504,8 +556,8 @@ rda --help
 python -m rda --help
 ```
 
-### 3. Regenerate Pilot Datasets (Optional)
-The 3 deterministic pilot CSVs (`seed=42`) are included under `datasets/`. To regenerate them:
+### 3. Sample Datasets (Optional)
+Three deterministic sample CSVs (`seed=42`) are included under `datasets/`. To regenerate them:
 ```bash
 python datasets/generate_pilot_datasets.py
 ```
@@ -513,6 +565,35 @@ python datasets/generate_pilot_datasets.py
 ### 4. Run Tests
 ```bash
 pytest -v
+```
+
+---
+
+## Usage with AI Agents
+
+### 1. Activate the Agent Skill (`/rda`)
+- The skill package lives at [`.agents/skills/reliable-data-agent/`](.agents/skills/reliable-data-agent/SKILL.md) (containing `SKILL.md` and `references/schemas_and_conventions.md`).
+- When opening this repository in Agent-Skills-compatible coding agents (such as **Antigravity**, **Claude Code**, **Cursor**, **Codex CLI**, etc.), the `/rda` skill is discovered automatically. To use it in another project, copy `.agents/skills/reliable-data-agent/` and make sure the `rda` CLI is installed in your Python environment.
+
+### 2. Two Execution Modes
+- **`interactive` (Default with a user):** Runs `Stage 0` through `Stage 3`, presents a concise summary of `TaskSpec`, `DataProfile`, and `AnalysisPlan`, and **pauses for your confirmation** (`rda approve-plan`) before running preparation or modeling scripts.
+- **`autonomous`:** Runs `Stage 0 → Stage 6` end-to-end without pausing — intended for multi-run consistency benchmarks (`rda compare-runs`).
+
+### 3. Example Prompt
+```text
+Use the /rda skill to analyze datasets/ecommerce_churn.csv:
+identify key drivers of customer churn, build and evaluate a churn risk
+prediction model, and provide actionable operational recommendations.
+```
+
+All outputs and audit artifacts are stored cleanly in an isolated `runs/<run_id>/` directory:
+- `06_final_report.md` & `06_final_report.json`: Final analytical report with automated evidence & numerical fidelity audit.
+- `workspace/metrics_ledger.json`: Canonical Stage 5 quantitative ledger (source of truth for 100% of cited figures).
+- `trace.jsonl` & `manifest.json`: Full execution trace, `SHA-256` integrity hashes, and script snapshots.
+
+### 4. Compare Consistency Across Runs (Optional)
+```bash
+rda compare-runs --runs run_01 run_02 run_03
 ```
 
 ---
@@ -526,7 +607,7 @@ pytest -v
 | **1** | `rda describe-stage` | Print versioned semi-open catalog options and selection rules (`--stage 1\|2\|3\|6`; supports `--run` / `--task-type` for Stage 3) |
 | **1** | `rda submit-task-spec` | Validate and save `01_task_spec.json` (checks column partition and catalog rules) |
 | **2** | `rda profile-data` | Compute deterministic `02_deterministic_profile.json` with automated readiness warnings |
-| **2** | `rda exec-inspect` | Run ad-hoc Stage 2 inspection script in sandbox (for baseline comparison runs) |
+| **2** | `rda exec-inspect` | Run custom Stage 2 data inspection scripts inside the isolated sandbox |
 | **2** | `rda submit-profile` | Save Agent semantic annotations and readiness status (`02_data_profile.json`) |
 | **3** | `rda submit-plan` | Validate DAG and save initial `03_plan_v1.json` |
 | **3** | `rda approve-plan` | Record explicit user approval for the active plan before Stage 4 in `interactive` mode |
@@ -538,51 +619,187 @@ pytest -v
 
 ---
 
-## Using with AI Agents
+## Empirical Comparison
 
-1. Load or reference the Agent Skill at [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) (or invoke `/rda` in chat) — along with its schema & naming reference at [`.agents/skills/reliable-data-agent/references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) — so the Agent follows the 6-stage protocol and CLI contracts.
-2. Inside Stage 4 & Stage 5 Python scripts, use [`src/rda/runtime.py`](src/rda/runtime.py) helpers:
-   - **Stage 4 (Prep):** `load_raw_dataframe()`, `deduplicate_rows()`, `drop_columns()`, `normalize_string_columns()`, `stratified_train_test_split()`, `random_train_test_split()`, `fit_impute_train_test()`, `fit_scale_train_test()`, `fit_collapse_rare_categories_train_test()`, `fit_encode_onehot_train_test()`, `record_prep_step()`, `save_prepared_dataframe()`, `save_train_test()`
-   - **Stage 5 (Analysis):** `load_prepared_data()`, `record_metric()`, `record_table()`, `record_assumption_check()`, `canonicalize_model_name()`, `build_baseline_estimator()`, `run_srm_check()`, `run_binary_ab_tests()`, `run_continuous_ab_tests()`, `run_vif_check()`, `evaluate_binary_classifier()`, `evaluate_regressor()`, `run_permutation_importance()`, `evaluate_kmeans_clustering()`, `load_run_context()`
+### 4 Consistency & Audit Metrics ($k$ Independent Runs)
+1. **Exact Agreement:** $\text{Agreement} = \frac{\max_v \text{count}(v)}{k} \in [1/k, 1]$ — for single-valued decisions (task type, target column, split strategy, Stage 4 shape & SHA-256, final champion model, overall verdict).
+2. **Mean Pairwise Jaccard:** $\bar{J} = \frac{1}{\binom{k}{2}} \sum_{i < j} \frac{|A_i \cap A_j|}{|A_i \cup A_j|} \in [0, 1]$ — for set-valued decisions (feature sets, Stage 2 anomalies, Stage 3 methods, metric keys, cited evidence).
+3. **Coefficient of Variation (CV):** $CV = \frac{s}{|\bar{x}|} \times 100\%$ — for quantitative metrics (ROC-AUC, PR-AUC, F1, feature importance, train/test row counts); `0%` means exact match.
+4. **Evidence Fidelity & Coverage:** $\text{Fidelity} = \frac{N_{\text{matched}}}{N_{\text{checked}}}$ (rounding tolerance $\le 0.1\%$) — checks cited report numbers against Stage 5 `metrics_ledger.json`; `Coverage` measures the share of claims linked to valid evidence keys.
+
+### 3-Run Blind Comparison (`k = 3`): `Raw Agent` vs. `RDA`
+
+- **Dataset:** [Hotel Booking Demand (Kaggle)](https://www.kaggle.com/datasets/jessemostipak/hotel-booking-demand) — `hotel_bookings.csv` (`119,390 × 32`)
+- **Analysis Prompt (identical across both groups):**
+  > *"Analyze the factors influencing hotel booking cancellations (`is_canceled`) from `hotel_bookings.csv`, build and evaluate a predictive model for cancellation risk on new bookings, and derive operational insights and booking-management recommendations."*
+
+| Criterion | Raw Agent | Consistency | RDA | Consistency |
+| :--- | :--- | :--- | :--- | :--- |
+| **File Structure** | 45 / 30 / 39 files (3 layouts) | `Jaccard = 0.031` | 00→06 standard (3/3) | **`Jaccard = 1.0`** |
+| **Split Cutoff / Strategy** | `<03 · <05 · <01/2017` | `3/3 different` | Stratified 80/20 (3/3) | **`Agreement = 1.0`** |
+| **Train / Test Rows** | 78.7–97.2k / 22.2–40.7k | `CV 10.6% / 29.1%` | 69,704 / 17,426 (3/3) | **`CV = 0.0%`** |
+| **High-Cardinality Encoding** | top 25 · 25/30/15 · Target | `3 different methods` | `top_k = 15` on train | **`Agreement = 1.0`** |
+| **Feature Set** | 45 / 45 / 41 features | `Jaccard = 0.498` | 29 clean features (3/3) | **`Jaccard = 1.0`** |
+| **Model Variants** | 7 different variants | `Jaccard = 0.315` | LR · RF · HGB (3/3) | **`Jaccard = 1.0`** |
+| **Final Champion Model** | HGB-TW · Ens(2) · Ens(3) | `3/3 different` | HGB (3/3 runs) | **`Agreement = 1.0`** |
+| **HGB AUC / F1** | 0.860–0.870 / 0.669–0.687 | `CV 0.63% / 1.32%` | 0.9156 / 0.7219 (3/3) | **`CV = 0.0%`** |
+| **RF AUC / F1** | 0.842–0.867 / 0.644–0.678 | `CV 1.60% / 2.56%` | 0.9149 / 0.7045 (3/3) | **`CV 0.025% / 0.21%`** |
+| **Top-1..4 Importance** | Top-1: 0.114 / 0.132 / 0.086 | `CV 10.1–21.0%` | `country_PRT` #1 (3/3) | **`CV 0.08–0.46%`** |
+| **Audit & Traceability** | No hash, manual check | `Manual` | SHA-256 · 111/111 values | **`Fidelity = 100%`** |
+
+> **Note:** Absolute ROC-AUC values are evaluated under different split protocols (`Raw Agent` independently chose Out-of-Time temporal splits, whereas `RDA` used `Stratified 80/20`), so this table compares **cross-run consistency and auditability across 3 independent runs** rather than raw model score.
+
+#### Summary of Conclusions Across 3 Independent Runs
+
+- **Conclusions from 3 `Raw Agent` Reports** *(Divergent · Inconsistent)*
+  - Recommended **3 different final models** (`HGB-TW`, `Ensemble 2`, `Ensemble 3`) with Champion F1 fluctuating across **0.671–0.740** (`CV = 4.87%`).
+  - Used 3 different temporal split cutoffs, retained duplicate rows in training (`37.0%` raw cancellation rate), and showed high variance in Top-1..4 feature importance weights (`CV 10.1–21.0%`).
+- **Conclusions from 3 `RDA` Reports** *(3/3 Convergent · 100% Audited)*
+  - All 3/3 runs selected **HistGradientBoosting** on `87,130` clean bookings (`27.28%` cancellation rate), reproducing **ROC-AUC = 0.9156 | PR-AUC = 0.8023 | F1 = 0.7219** (`CV = 0.0%`).
+  - All 3/3 runs matched the Top-3 risk drivers (**#1 `country_PRT`**, #2 required car parking spaces, #3 Online TA), confirmed higher cancellation rates for City Hotel vs. Resort Hotel (`29.8%` vs. `23.3%`), and retained `AUC ≈ 0.908` even after dropping booking-lifecycle features.
 
 ---
 
-## Empirical Comparison & Baseline Archive
+## Project Structure
 
-- The original Phase 1 baseline is archived on branch `vanila` (`be6caa9`) for controlled ablation studies.
-- In a controlled 3-way blind ablation (`3 × vanila` → `3 × Hà v1` → `3 × Hà v2`) on the real-world Kaggle *Credit Risk Dataset* (`32,581 × 12`):
-  - **Stage 3 (`Selected methods Jaccard`):** `0.5946 → 0.7659 → 0.844` (`+41.9%` vs. `vanila`), with `1.0` agreement on `split_strategy` and `assumptions`.
-  - **Stage 4 (`Prepared shape` & `Output hash agreement`):** `0.3333 → 0.6667 → 1.0`, reaching `0` remaining missing values and **bit-for-bit identical** `train.parquet` / `test.parquet` / `split_meta.json` SHA-256 across all `3/3` runs in `Hà v2`.
-  - **Stage 5 (`Metric key Jaccard` & Stability):** jumped `0.1001 → 0.1393 → 0.6169` (`6.2×` vs. `vanila`), with `24` shared `3/3` numeric metrics (`18/24` at `Std = 0.0, CV = 0.0`), `max_vif = 3.796917` (`CV = 0.0`), and `HistGradientBoosting` achieving `test ROC-AUC = 0.945359` (`CV = 0.0`).
-  - **Stage 6 (Evidence fidelity):** `Cited evidence Jaccard` jumped `0.0809 → 0.1076 → 0.5021` (`6.2×`), with `100%` numerical citation fidelity (`107/107` in `v1`, `122/122` in `v2`, `0` mismatches).
+```text
+rda/
+├── .gitignore                                  # Git ignore rules
+├── LICENSE                                     # MIT License
+├── pyproject.toml                              # Python package & CLI config
+├── README.md                                   # Project overview (English)
+├── README.vi.md                                # Project overview (Vietnamese)
+│
+├── .agents/
+│   └── skills/
+│       └── reliable-data-agent/
+│           ├── SKILL.md                        # Agent Skill guide (/rda)
+│           └── references/
+│               └── schemas_and_conventions.md  # Schema & naming reference
+│
+├── docs/
+│   ├── PROJECT_STRUCTURE.md                    # Project directory structure
+│   ├── WORKFLOW_6_STAGES.md                    # 6-stage workflow specification
+│   ├── assets/                                 # SVG workflow diagrams
+│   │   ├── rda_workflow_en.svg                 # Workflow diagram (English)
+│   │   └── rda_workflow_vi.svg                 # Workflow diagram (Vietnamese)
+│   └── report/                                 # Local reports (gitignored)
+│
+├── datasets/
+│   ├── generate_pilot_datasets.py              # Sample data generator script
+│   ├── PILOT_TASKS.md                          # Sample datasets & tasks overview
+│   ├── ecommerce_churn.csv                     # Sample data: Classification
+│   ├── ab_pricing_experiment.csv               # Sample data: A/B Testing
+│   └── retail_customer_segments.csv            # Sample data: Clustering
+│
+├── src/
+│   └── rda/
+│       ├── __init__.py                         # Package declaration
+│       ├── __main__.py                         # CLI entry (python -m rda)
+│       ├── cli.py                              # CLI commands
+│       ├── runtime.py                          # Stage 4 & 5 helper functions
+│       │
+│       ├── catalogs/                           # Semi-open stage catalogs
+│       │   ├── __init__.py                     # Catalog exports
+│       │   ├── stage1_catalog.py               # Stage 1 catalog (v1.0)
+│       │   ├── stage2_catalog.py               # Stage 2 catalog (v1.0)
+│       │   ├── stage3_catalog.py               # Stage 3 catalog (v1.1)
+│       │   └── stage6_catalog.py               # Stage 6 catalog (v1.0)
+│       │
+│       ├── schemas/                            # Pydantic data schemas
+│       │   ├── __init__.py                     # Schema exports
+│       │   ├── trace.py                        # Run state & trace logs
+│       │   ├── stage0_schema.py                # Stage 0 schema
+│       │   ├── stage1_task.py                  # Stage 1 schema
+│       │   ├── stage2_profile.py               # Stage 2 schema
+│       │   ├── stage3_plan.py                  # Stage 3 schema
+│       │   ├── stage4_prep.py                  # Stage 4 schema
+│       │   ├── stage5_execution.py             # Stage 5 schema
+│       │   └── stage6_report.py                # Stage 6 schema
+│       │
+│       ├── core/                               # Core orchestration layer
+│       │   ├── __init__.py                     # Core exports
+│       │   ├── state.py                        # State & SHA-256 management
+│       │   ├── gatekeeper.py                   # Stage transition gatekeeper
+│       │   └── sandbox.py                      # Isolated script sandbox
+│       │
+│       ├── tools/                              # Stage execution tools
+│       │   ├── __init__.py                     # Tool exports
+│       │   ├── ingestion.py                    # Schema ingestion (Stage 0)
+│       │   ├── profiler.py                     # Data profiling (Stage 2)
+│       │   ├── runner.py                       # Sandbox runner (Stages 2, 4, 5)
+│       │   └── reporter.py                     # Audit & report output (Stage 6)
+│       │
+│       ├── policies/                           # Pluggable validation policies
+│       │   ├── __init__.py                     # Policy registry
+│       │   ├── base.py                         # Base policy interface
+│       │   └── vanilla.py                      # Default validation policy
+│       │
+│       └── eval/                               # Cross-run evaluation
+│           ├── __init__.py                     # Eval exports
+│           └── comparator.py                   # Cross-run consistency comparator
+│
+├── tests/                                      # Automated pytest suite
+│   ├── test_schemas_and_gatekeeper.py          # Schema & gatekeeper tests
+│   ├── test_profiler_and_sandbox.py            # Profiler & sandbox tests
+│   └── test_end_to_end_flow.py                 # End-to-end flow tests (0→6)
+│
+└── runs/                                       # Runtime outputs (gitignored)
+```
 
 ---
 
-## Pilot Datasets (`datasets/`)
+## Scope, Limitations & Roadmap
 
-Three deterministic synthetic datasets (`seed=42`) with planted analytical traps for testing EDA, classification, hypothesis testing, and clustering. See [`datasets/PILOT_TASKS.md`](datasets/PILOT_TASKS.md) for benchmark queries and evaluator notes.
+### Scope
+- Designed for **structured tabular datasets** (`CSV`, `Parquet`) at the agentic workflow level.
+- Does not train or fine-tune foundation LLMs, and is not intended to replace enterprise data engineering / ETL infrastructure.
 
-| Dataset | Shape | Target Tasks | Planted Traps |
-| :--- | :--- | :--- | :--- |
-| `datasets/ecommerce_churn.csv` | `800 × 9` | EDA, Classification | Numeric ID, 12 duplicate rows, missing values, extreme outliers, dirty string casing/whitespace, class imbalance, post-event target leakage (`post_churn_survey_score`) |
-| `datasets/ab_pricing_experiment.csv` | `600 × 6` | Hypothesis Testing, EDA | Numeric ID, missingness, zero-inflated skewed revenue + 6 extreme whales distorting parametric t-tests |
-| `datasets/retail_customer_segments.csv` | `500 × 6` | Clustering, EDA | Numeric ID, 4 latent segments across wide feature scales, multicollinearity, missingness, extreme outliers |
+### Current Limitations
+1. **Evaluation Scale:** Controlled cross-run experiments currently cover `k = 3` independent runs on a single LLM family, focusing primarily on classification and clustering tasks.
+2. **Stage 3 Method Coverage:** The built-in Stage 3 catalog focuses on core `scikit-learn` estimators and has not yet bundled specialized methods such as `XGBoost`/`LightGBM`, `DBSCAN`, `TargetEncoder`, or automated Out-of-Time splitting rules.
+3. **Reliability Before Raw Score Tuning:** Current development prioritizes cross-run consistency and process auditability over aggressive predictive accuracy optimization.
+4. **Unquantified Cost & Latency Overhead:** Adding 6-stage gates and auditing may increase token usage and runtime, which has not yet been quantitatively benchmarked.
 
----
-
-## Project Layout & Documentation
-
-- [`docs/WORKFLOW_6_STAGES.md`](docs/WORKFLOW_6_STAGES.md) — Formal 6-stage specification, artifact contracts, retry vs. bounded replan semantics, and `PolicyHook` extension points
-- [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.md) — Detailed directory tree and file-by-file reference
-- [`.agents/skills/reliable-data-agent/SKILL.md`](.agents/skills/reliable-data-agent/SKILL.md) — Agent operating instructions (`/rda`) and [`references/schemas_and_conventions.md`](.agents/skills/reliable-data-agent/references/schemas_and_conventions.md) schema cheat sheet
-- `src/rda/` — Core package (`cli.py`, `runtime.py`, `catalogs/`, `schemas/`, `core/`, `tools/`, `policies/`, `eval/`)
-- `tests/` — Automated unit and end-to-end integration tests
+### Roadmap
+- Expand evaluation scale (`k = 5`, regression benchmarks, and multi-LLM cross-comparisons).
+- Extend the Stage 3 Playbook (`XGBoost`/`LightGBM`, `DBSCAN`, Out-of-Time splitting) and refine Stage 2–4 preprocessing utilities.
+- Deepen **Consistency** and **Robustness** mechanisms, then extend to **Predictability**, **Safety**, and downstream accuracy optimization.
 
 ---
 
-## Development Status
+## Contributing & Feedback
 
-- [x] **Phase 1 (Complete — archived on branch `vanila` @ `be6caa9`):** End-to-end 6-stage (+ Stage 0) `rda` CLI & Python package, `StageGatekeeper`, `SandboxExecutor`, `VanillaPolicy`, `compare-runs`, pilot datasets, and baseline test suite.
-- [x] **Phase 2A (Complete — Stage 1–6 Consistency Upgrades):** Interactive/autonomous modes with Stage 3 plan approval gate, `/rda` Agent Skill, Semi-Open Extensible Catalogs (`v1.0` for Stages 1, 2, 6; `v1.1` for Stage 3 with `HistGradientBoosting`), task-aware profiler & hybrid sandbox inspection, deterministic `rda.runtime` Stage 4–5 helpers (including `canonicalize_model_name`, `run_vif_check`, `run_permutation_importance`), `PrepAudit` / `ExecutionAudit`, numerical `cited_value_fidelity_rate` audit, expanded `compare-runs` (with `>=2` run partial-overlap stats), `31/31` passing `pytest` suite, and 3-way real-world consistency ablation benchmark.
-- [ ] **Phase 2B (Next):** Formalize `ConsistencyPolicy` (addressing `step_id` naming & Stage 6 claim-type drift).
-- [ ] **Phase 3 (Planned):** Extend policy framework to Robustness, Predictability, and Safety dimensions.
+Contributions, real-world test reports, and feedback from the community are warmly welcome:
+- **Bug Reports & Suggestions:** Open a [GitHub Issue](https://github.com/vha06/rda/issues) for setup issues, edge-case datasets, or workflow improvements.
+- **Trial Cases:** Share new tabular datasets or prompts to help stress-test RDA's consistency and robustness.
+- **Pull Requests:** Contribute new Stage 3 catalog methods, deterministic helpers in `src/rda/runtime.py`, or custom validation policies in `src/rda/policies/`.
+
+---
+
+## Authors, License & Citation
+
+- **Authors:** Chu Việt Hà, Bùi Quang Lê
+- **License:** Released under the [MIT License](LICENSE).
+
+If you use or build upon the `RDA` framework in your research or projects, please cite:
+
+```bibtex
+@software{chu2026rda,
+  author  = {Chu, Viet Ha and Bui, Quang Le},
+  title   = {Reliable Data-Agent (RDA): Process-Level Reliability Framework for Agentic Tabular Data Analysis and Mining},
+  year    = {2026},
+  url     = {https://github.com/vha06/rda},
+  license = {MIT}
+}
+```
+
+---
+
+## References
+
+1. Rabanser, S., Kapoor, S., Kirgis, P., Liu, K., Utpala, S., & Narayanan, A. (2026). *Towards a Science of AI Agent Reliability*. International Conference on Machine Learning (ICML 2026). [arXiv:2602.16666](https://arxiv.org/abs/2602.16666)
+2. Zhu, Y., et al. (2025). *A Survey of Data Agents: Emerging Paradigm or Overstated Hype?* [arXiv:2510.23587](https://arxiv.org/abs/2510.23587)
+3. Fu, Y., Wang, D., Ying, W., Zhang, X., Liu, H., & Pei, J. (2025). *Autonomous Data Agents: A New Opportunity for Smart Data*. [arXiv:2509.18710](https://arxiv.org/abs/2509.18710)
+4. Yao, S., Shinn, N., Razavi, P., & Narasimhan, K. (2024). *τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains*. [arXiv:2406.12045](https://arxiv.org/abs/2406.12045)
+5. António, N., de Almeida, A., & Nunes, L. (2019). *Hotel booking demand datasets*. Data in Brief, 22, 41–49. [doi:10.1016/j.dib.2018.11.126](https://doi.org/10.1016/j.dib.2018.11.126)
