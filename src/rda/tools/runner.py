@@ -14,7 +14,7 @@ import pandas as pd
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.sandbox import SandboxExecutor, SandboxResult
 from rda.core.state import RunManager, sha256_file, utc_now_iso
-from rda.policies import get_policy
+from rda.policies import load_policy_for_run
 from rda.schemas import (
     AnalysisPlan,
     AssumptionCheckResult,
@@ -290,7 +290,7 @@ def run_prep_script(
             prep_steps=prep_steps,
             prep_audit=prep_audit,
         )
-        policy = get_policy(run_mgr.manifest.policy)
+        policy = load_policy_for_run(run_mgr)
         p_res = policy.validate_stage4(prep_result, plan, task_spec)
         policy_warnings = p_res.warnings
         if not p_res.ok:
@@ -477,7 +477,7 @@ def run_analysis_script(
             execution_audit=exec_audit,
             artifact_files=artifact_files,
         )
-        policy = get_policy(run_mgr.manifest.policy)
+        policy = load_policy_for_run(run_mgr)
         p_res = policy.validate_stage5(outputs, plan, task_spec)
         policy_warnings = p_res.warnings
         if not p_res.ok:

@@ -71,7 +71,7 @@ class ReplanTrigger(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source_stage: Literal["stage4_prep", "stage5_execution"]
+    source_stage: Literal["stage4_prep", "stage5_execution", "stage6_report"]
     reason_category: Literal[
         "assumption_violation",
         "data_insufficiency",

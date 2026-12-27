@@ -7,7 +7,7 @@ from typing import Any
 
 from rda.core.gatekeeper import GatekeeperError, StageGatekeeper
 from rda.core.state import RunManager, utc_now_iso
-from rda.policies import get_policy
+from rda.policies import load_policy_for_run
 from rda.schemas import ExecutionOutputs, FinalReport, TaskSpec, TraceEvent
 
 
@@ -234,7 +234,7 @@ def submit_final_report(
         "unlisted_cited_value_keys": sorted(unlisted_cited),
     }
 
-    policy = get_policy(run_mgr.manifest.policy)
+    policy = load_policy_for_run(run_mgr)
     p_res = policy.validate_stage6(report, exec_outputs, task_spec)
     if not p_res.ok:
         raise GatekeeperError(f"Policy rejected Stage 6 report: {p_res.errors}")

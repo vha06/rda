@@ -229,3 +229,225 @@ def test_negative_constraint_memory_persistence(tmp_path: Path) -> None:
         "stage1_task",
         "stage2_profile",
     ]
+
+
+def test_live_cli_adaptive_robust_sensors_shield_and_backtrack(tmp_path: Path) -> None:
+    """Verifies Layer 1-2-3 live inside real `rda` CLI commands (init-run, profile-data, submit-plan, backtrack)."""
+    import json
+    from typer.testing import CliRunner
+    from rda.cli import app
+
+    runner = CliRunner()
+    run_id = "cli_robust_live_01"
+
+    # 1. Stage 0: init-run with --policy adaptive_robust auto-creates 00_env_capabilities.json
+    r0 = runner.invoke(
+        app,
+        [
+            "init-run",
+            "--dataset",
+            str(DATASETS_DIR / "ecommerce_churn.csv"),
+            "--query",
+            "Predict customer churn",
+            "--run-id",
+            run_id,
+            "--policy",
+            "adaptive_robust",
+            "--mode",
+            "autonomous",
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    )
+    assert r0.exit_code == 0, r0.output
+    run_dir = tmp_path / run_id
+    assert (run_dir / "00_env_capabilities.json").exists()
+
+    # 2. Stage 1: submit-task-spec
+    cls_cols = [
+        ("customer_id", "identifier", "id"),
+        ("age", "predictor_or_covariate", "continuous_feature"),
+        ("tenure_months", "predictor_or_covariate", "continuous_feature"),
+        ("contract_type", "predictor_or_covariate", "categorical_feature"),
+        ("monthly_spend", "predictor_or_covariate", "continuous_feature"),
+        ("support_tickets", "predictor_or_covariate", "continuous_feature"),
+        ("days_since_last_login", "predictor_or_covariate", "continuous_feature"),
+        ("post_churn_survey_score", "excluded_or_suspected_leakage", "potential_leakage"),
+        ("churned", "primary_outcome", "target"),
+    ]
+    ts_payload = {
+        "task_type": "classification",
+        "inference_goal": "predictive_modeling",
+        "objective": "Predict customer churn without leakage.",
+        "target_column": "churned",
+        "id_columns": ["customer_id"],
+        "column_roles": [{"column": c, "role": r1} for c, r1, _ in cls_cols],
+        "required_deliverables": ["heldout_test_evaluation"],
+        "methodological_constraints": ["exclude_identifiers"],
+    }
+    r1 = runner.invoke(
+        app,
+        [
+            "submit-task-spec",
+            "--run",
+            run_id,
+            "--input",
+            json.dumps(ts_payload),
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    )
+    assert r1.exit_code == 0, r1.output
+
+    # 3. Stage 2: profile-data auto-runs DataViabilitySensor + RiskTierClassifier
+    r2_prof = runner.invoke(
+        app, ["profile-data", "--run", run_id, "--runs-dir", str(tmp_path)]
+    )
+    assert r2_prof.exit_code == 0, r2_prof.output
+    assert (run_dir / "02_viability_risk.json").exists()
+    assert (run_dir / "02_viability_report.json").exists()
+    risk_json = json.loads((run_dir / "02_viability_risk.json").read_text(encoding="utf-8"))
+    assert risk_json["tier"] == "DEGRADED_ADAPTIVE"
+    assert "struct" in risk_json["elevated_axes"]
+
+    prof_payload = {
+        "semantic_annotations": [{"column": c, "semantic_role": r2} for c, _, r2 in cls_cols],
+        "structured_anomalies": [
+            {
+                "column": "post_churn_survey_score",
+                "anomaly_type": "suspected_leakage",
+                "severity": "high",
+                "recommended_action": "flag_leakage_exclude",
+            }
+        ],
+        "readiness_status": "ready_with_cleaning",
+        "readiness_summary": "Exclude post_churn_survey_score.",
+    }
+    r2_sub = runner.invoke(
+        app,
+        [
+            "submit-profile",
+            "--run",
+            run_id,
+            "--input",
+            json.dumps(prof_payload),
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    )
+    assert r2_sub.exit_code == 0, r2_sub.output
+
+    # 4. Stage 3: submit-plan persists 03_admissibility_contract.json
+    plan_payload = {
+        "strategy_summary": "Leak-free split + RobustScaler + LogisticRegression.",
+        "steps": [
+            {
+                "step_id": "s1",
+                "stage_target": "stage4_prep",
+                "description": "Clean & split",
+                "method": "StratifiedTrainTestSplit",
+            },
+            {
+                "step_id": "s2",
+                "stage_target": "stage5_execution",
+                "description": "Fit LogReg",
+                "method": "LogisticRegression",
+                "depends_on": ["s1"],
+            },
+        ],
+        "selected_methods": ["DropIdAndLeakage", "RobustScaler", "LogisticRegression"],
+        "preprocessing_ops": ["flag_leakage_exclude", "scale_features"],
+        "split_strategy": "stratified_train_test_cv",
+        "evaluation_metrics": ["roc_auc"],
+    }
+    r3 = runner.invoke(
+        app,
+        [
+            "submit-plan",
+            "--run",
+            run_id,
+            "--input",
+            json.dumps(plan_payload),
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    )
+    assert r3.exit_code == 0, r3.output
+    assert (run_dir / "03_admissibility_contract.json").exists()
+
+    # 5. Live CLI `rda backtrack` (S6 -> S3) records pruned signature in negative_constraints.json
+    pruned_sig = "DropIdAndLeakage|LogisticRegression|RobustScaler"
+    r_bt1 = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--run",
+            run_id,
+            "--fault-code",
+            "UNJUSTIFIED_HIGH_CONFIDENCE_UNDER_SIGN_FLIP",
+            "--from-stage",
+            "stage6_report",
+            "--signature",
+            pruned_sig,
+            "--message",
+            "Sign flip detected; prune previous method set.",
+            "--runs-dir",
+            str(tmp_path),
+            "--json-out",
+        ],
+    )
+    assert r_bt1.exit_code == 0, r_bt1.output
+    bt1_data = json.loads(r_bt1.stdout)
+    assert bt1_data["action"] == "REPLAN_STAGE3"
+    assert (run_dir / "negative_constraints.json").exists()
+
+    # 6. Trying to replan with the EXACT pruned method combination is rejected by ActionSpaceShield!
+    trig_payload = {
+        "source_stage": "stage6_report",
+        "reason_category": "assumption_violation",
+        "evidence_summary": "Testing monotonic pruning rejection after Stage 6 backtrack.",
+    }
+    r_replan_bad = runner.invoke(
+        app,
+        [
+            "replan",
+            "--run",
+            run_id,
+            "--trigger",
+            json.dumps(trig_payload),
+            "--input",
+            json.dumps(plan_payload),
+            "--runs-dir",
+            str(tmp_path),
+        ],
+    )
+    assert r_replan_bad.exit_code != 0
+    assert "REPEAT_PRUNED_ACTION" in r_replan_bad.output
+
+    # 7. Live CLI `rda backtrack` (S6 -> S1) invalidates S2-S6 and increments task_version
+    r_bt2 = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--run",
+            run_id,
+            "--fault-code",
+            "TASK_OBJECTIVE_MISMATCH",
+            "--from-stage",
+            "stage6_report",
+            "--signature",
+            "task_v1_wrong_goal",
+            "--message",
+            "Re-formulate task at Stage 1.",
+            "--runs-dir",
+            str(tmp_path),
+            "--json-out",
+        ],
+    )
+    assert r_bt2.exit_code == 0, r_bt2.output
+    bt2_data = json.loads(r_bt2.stdout)
+    assert bt2_data["action"] == "TASK_BACKTRACK_STAGE1"
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["task_version"] == 2
+    assert manifest["task_backtrack_count"] == 1
+    assert manifest["completed_stages"] == ["stage0_ingest", "stage1_task"]
